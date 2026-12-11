@@ -212,8 +212,9 @@ renderRoutes=function(){
 };
 // View changes only replace the observation surface. The route draft stays mounted.
 const patrolViewByMode={demo:'front',live:'front'};
-let routePane=null;
-const routePanes={points:'航点',execution:'执行参数',collection:'采集',library:'路线库'};
+let routePane=new URLSearchParams(location.search).get('panel')==='collection'?'collection':null;
+let selectedWaypoint=null,lastWaypoint=null;
+const routePanes={points:'航点',execution:'执行参数',collection:'采集方案',library:'路线库'};
 function patrolObservation(signal=''){
  const views=[['front','前视'],['rear','后视'],['both','双视角']];
  return `<section class="patrol-observation" aria-label="现场视图">
@@ -252,6 +253,11 @@ function paintPatrolDeck(){
  const deck=$('.patrol-deck');
  const expanded=deck.classList.contains('map-expanded');
  const editing=Boolean(routePane)&&!expanded;
+ deck.classList.toggle('editing',editing);
+ deck.classList.toggle('choosing-scene',editing&&routePane==='collection');
+ const scenes=$('#collection-scenes');
+ if(scenes)scenes.hidden=!editing||routePane!=='collection';
+ if(editing&&routePane==='collection')paintCollectionScene();
  const observation=deck.querySelector('.patrol-observation');
  observation.hidden=expanded||editing;
  $('#patrol-editor').hidden=!editing;
@@ -261,6 +267,7 @@ function paintPatrolDeck(){
  deck.querySelector('[data-ui="patrol-edit-route"]').setAttribute('aria-expanded',String(editing));
  for(const button of $$('[data-route-pane]'))button.setAttribute('aria-pressed',String(button.dataset.routePane===routePane));
  for(const panel of $$('[data-route-fields]'))panel.hidden=panel.dataset.routeFields!==routePane;
+ paintWaypointMarker();
  if(!observation.hidden){showPatrolView(patrolViewByMode[S.mode]);return;}
  const viewport=$('#patrol-viewport');
  if(viewport.dataset.view){
@@ -277,7 +284,7 @@ function openRoutePane(pane){
  routePane=pane;
  paintPatrolDeck();
  $('#patrol-editor [aria-pressed="true"]').focus({preventScroll:true});
- $('#patrol-editor').scrollIntoView({block:'nearest'});
+ $('.patrol-deck').scrollIntoView({block:'start'});
 }
 ui['patrol-edit-route']=()=>openRoutePane(routePane||'points');
 ui['patrol-close-editor']=()=>{
@@ -300,11 +307,59 @@ document.addEventListener('click',event=>{
 document.addEventListener('click',event=>{
  if(event.target.closest('[data-route-load]'))routePane='points';
 },true);
+const collectionScenes=[
+ {name:'通道巡查',icon:'navigation',title:'沿线查看通行情况',note:'通过相机查看路线，在地图上指定停靠点。',kinds:[]},
+ {name:'工区人员清点',icon:'vision',title:'沿线统计可见人数',note:'用所选相机定时统计人数，结果随本次任务保存。',kinds:['people_count']},
+ {name:'环境监测',icon:'sensors',title:'读取现场监测仪表',note:'从物联网设备目录选择仪表，按间隔采集读数。',kinds:['iot_readings']},
+ {name:'人员与设备联检',icon:'tasks',title:'同时记录人数和仪表读数',note:'相机与仪表可分别设置采集间隔，记录归入同一任务。',kinds:['people_count','iot_readings']}
+];
+function collectionSceneButtons(){
+ return `<div id="collection-scenes" role="group" aria-label="采集场景" hidden>
+  ${collectionScenes.map((scene,index)=>`<button type="button" data-scene="${index}" ${scene.kinds.every(kind=>(S.task_collectors||[]).some(type=>type.kind===kind))?'':'disabled'}>${icon(scene.icon)}${scene.name}</button>`).join('')}
+ </div>`;
+}
+function matchingCollectionScene(specs){
+ return collectionScenes.find(item=>item.kinds.length===specs.length&&item.kinds.every(kind=>specs.some(spec=>spec.kind===kind)));
+}
+function paintCollectionScene(){
+ const host=$('#collection-plan');if(!host)return;
+ const specs=taskCollectorOptions();
+ const scene=matchingCollectionScene(specs);
+ for(const button of $$('[data-scene]'))button.setAttribute('aria-pressed',String(collectionScenes[Number(button.dataset.scene)]===scene));
+ text('collection-scene-title',scene?.title||'自定义沿途采集');
+ text('collection-scene-note',scene?.note||'沿路线执行已选的采集项。');
+ const people=specs.find(item=>item.kind==='people_count'),iot=specs.find(item=>item.kind==='iot_readings');
+ text('scene-timing',specs.length?'采集触发 · 沿途定时':'沿途自动采集未启用');
+ const kits=[['motion','M20 Pro','轮足底盘']];
+ const cameraNames={front:'机身前视',rear:'机身后视',ball:'外接球机'};
+ if(people)kits.push(['vision',cameraNames[people.camera]||'相机',`人数统计 · 每 ${people.interval_s||'—'} 秒`]);
+ if(iot){
+  const ids=iot.device_ids||(iot.device_id?[iot.device_id]:[]);
+  kits.push(['sensors',ids.length?iotSummary(ids):'待选择仪表',`物联网读数 · 每 ${iot.interval_s||'—'} 秒`]);
+ }
+ if(!specs.length)kits.push(['vision','前后相机','手动查看']);
+ html('collection-kit',kits.map(([key,name,detail])=>`<div>${icon(key)}<span><strong>${esc(name)}</strong><small>${esc(detail)}</small></span></div>`).join(''));
+}
+document.addEventListener('click',event=>{
+ const button=event.target.closest('[data-scene]');if(!button)return;
+ const scene=collectionScenes[Number(button.dataset.scene)];
+ for(const row of $$('#task-collection-settings [data-collector]')){
+  const toggle=row.querySelector('[data-collector-enable]');
+  const wanted=scene.kinds.includes(row.dataset.collector);
+  if(toggle.checked!==wanted){toggle.checked=wanted;toggle.dispatchEvent(new Event('change',{bubbles:true}));}
+ }
+ const deviceInput=$('#task-collection-settings [data-iot-selection]');
+ if(scene.kinds.includes('iot_readings')&&deviceInput&&!iotSelected(deviceInput).length)$('#collection-config').open=true;
+ paintCollectionScene();
+});
 function taskCollectionSettings() {
  const saved=S.routes?.find(route=>route.id===routeId)?.options?.collectors||[];
  const types=S.task_collectors||[];
  if(!types.length)return '';
- return `<section id="task-collection-settings" class="route-advanced" aria-labelledby="task-collection-title"><h4 id="task-collection-title" class="field-heading">沿途采集</h4>
+ return `<section id="task-collection-settings" aria-label="沿途采集">
+ <div id="collection-plan"><h3 id="collection-scene-title"></h3><p id="collection-scene-note"></p><div id="collection-kit"></div></div>
+ <div class="scene-triggers"><span id="scene-timing"></span><button type="button" class="btn small" data-open-route-pane="points">设置到点采集</button></div>
+ <details id="collection-config"><summary>调整采集配置</summary>
  <div class="collector-list">${types.map(type=>{
   const current=saved.find(item=>item.kind===type.kind);
   const fields=type.fields.map(field=>{
@@ -325,7 +380,7 @@ function taskCollectionSettings() {
     <label class="field">采集间隔（秒）<input data-collector-interval type="number"
      min="${type.min_interval_s}" max="${type.max_interval_s}" step="1" value="${current?.interval_s??type.interval_s}"></label>
    </div></div>`;
- }).join('')}</div></section>`;
+ }).join('')}</div></details></section>`;
 }
 
 function taskCollectorOptions() {
@@ -357,6 +412,7 @@ function routeInspector(){
   <div class="patrol-editor-menu" role="group" aria-label="路线设置">
    ${Object.entries(routePanes).map(([key,label])=>`<button type="button" data-route-pane="${key}" aria-controls="route-pane-${key}">${label}</button>`).join('')}
   </div>
+  ${collectionSceneButtons()}
   <div class="patrol-fields" id="route-pane-points" data-route-fields="points" hidden>
    <div class="form-grid">${mapSelect().replace('当前编辑地图','导航地图')}${field('路线名称','route-name',name)}</div>
    <div class="patrol-waypoint-tools"><b id="point-count">${points.length} 个点</b>
@@ -422,9 +478,9 @@ function routeEditorPage(){
     </section>
    </div>
    <div id="patrol-station-results"></div>
-   <details class="patrol-equipment"><summary>步态、照明与设备设置</summary>
+   <section class="patrol-equipment" aria-label="步态、照明与设备设置">
     <div class="patrol-device-settings">${drive.posture}${drive.lighting}${drive.power}</div><div id="drive-advanced"></div>
-   </details>
+   </section>
   </div>`;
 }
 function refreshNavActions(){
@@ -433,7 +489,7 @@ function refreshNavActions(){
  const single=navIntent==='goal';
  bar.innerHTML=navigationActions(single);
  text('patrol-draft-count','航点 · '+points.length);
- text('patrol-collection-count','沿途采集 · '+taskCollectorOptions().length+' 项');
+ text('patrol-collection-count','采集方案 · '+(matchingCollectionScene(taskCollectorOptions())?.name||'自定义'));
 
  const undo=$('[data-ui="undo-waypoint"]');if(undo)undo.disabled=!points.length;
  const status=$('#goal-plan-status');if(status&&!single)status.textContent='按顺序前往航点，点击“执行巡检”开始。';
@@ -488,17 +544,49 @@ function stationFields(index, point) {
  return row;
 }
 
-renderPoints=function(){
- if(page==='motion')refreshNavActions();
- classicRenderPoints();text('goal-position',points.length?'目标：X '+fmt(points[0].x,2)+' m · Y '+fmt(points[0].y,2)+' m':'尚未选择目标');
- for(const row of $$('#waypoints .waypoint')){
-  const type=row.querySelector('select[data-point]'),index=+type?.dataset.point;if(!Number.isFinite(index))continue;
-  for(const input of row.querySelectorAll('input[data-point]'))input.remove();
-  const typeField=document.createElement('label');typeField.className='field waypoint-type';typeField.textContent='航点类型';typeField.append(type);
-  const summary=document.createElement('span');summary.className='point-position';summary.textContent='航点 '+(index+1)+' · X '+fmt(points[index].x,2)+' / Y '+fmt(points[index].y,2);
-  row.querySelector('button')?.before(summary);row.append(typeField,stationFields(index,points[index]));row.classList.add('waypoint-simple');
+function paintWaypointMarker(){
+ const svg=$('#nav-map');if(!svg)return;
+ let marker=svg.querySelector('#patrol-waypoint-marker');
+ const map=selectedMap();
+ if(!selectedWaypoint||!map||routePane!=='points'){marker?.remove();return;}
+ if(!marker){
+  marker=document.createElementNS('http://www.w3.org/2000/svg','circle');
+  marker.id='patrol-waypoint-marker';marker.setAttribute('r','7');marker.setAttribute('fill','none');
+  marker.setAttribute('stroke','#dd921c');marker.setAttribute('stroke-width','1.6');
+  marker.setAttribute('pointer-events','none');svg.append(marker);
  }
+ marker.setAttribute('cx',(selectedWaypoint.x-map.origin[0])/map.resolution);
+ marker.setAttribute('cy',map.height-(selectedWaypoint.y-map.origin[1])/map.resolution);
+}
+function paintWaypointEditor(){
+ const host=$('#waypoints');if(!host)return;
+ const last=points[points.length-1];
+ if(last!==lastWaypoint||!points.includes(selectedWaypoint))selectedWaypoint=last||null;
+ lastWaypoint=last;
+ const index=points.indexOf(selectedWaypoint);
+ host.innerHTML=index<0?'':`<div class="waypoint-stops" role="group" aria-label="选择要编辑的航点">${points.map((point,i)=>
+  `<button type="button" data-edit-waypoint="${i}" aria-pressed="${i===index}">航点 ${i+1}</button>`).join('')}</div>
+  <section class="waypoint-inspector"><header><h3>航点 ${index+1}</h3><span>X ${fmt(selectedWaypoint.x,2)} · Y ${fmt(selectedWaypoint.y,2)} m</span>
+   <button type="button" class="btn small" data-remove-point="${index}" aria-label="删除航点 ${index+1}">删除此点</button></header>
+   <div class="waypoint-fields"><label class="field">航点类型<select data-point="${index}" data-key="type">
+   ${[[1,'任务'],[0,'过渡'],[3,'充电']].map(([value,name])=>`<option value="${value}" ${value===selectedWaypoint.type?'selected':''}>${name}</option>`).join('')}
+   </select></label></div></section>`;
+ if(index>=0)host.querySelector('.waypoint-fields').append(stationFields(index,selectedWaypoint));
+ text('goal-position',index<0?'点击地图添加第一个航点':'');
+ paintWaypointMarker();
+}
+renderPoints=function(){
+ if(page!=='motion')return classicRenderPoints();
+ refreshNavActions();text('point-count',points.length+' 个点');
+ paintWaypointEditor();drawMap();
 };
+document.addEventListener('click',event=>{
+ const button=event.target.closest('[data-edit-waypoint]');
+ if(!button)return;
+ selectedWaypoint=points[Number(button.dataset.editWaypoint)];
+ paintWaypointEditor();
+ $('#waypoints [aria-pressed="true"]')?.focus({preventScroll:true});
+});
 document.addEventListener('change',event=>{
  if(page==='motion'&&event.target.matches('[data-point][data-key="type"],[data-station-key="camera"],[data-station-key="iot_device_ids"],[data-collector-enable],#route-navigation-engine,#disconnect-policy')){
   refreshNavActions();paintGoalPlan();
@@ -600,6 +688,7 @@ update=function(){
  const pause=$('[data-ui="pause-nav"]'),resume=$('[data-ui="resume-nav"]');if(pause)pause.disabled=S?.nav.status!=='running';if(resume)resume.disabled=S?.nav.status!=='paused';
 };
 document.addEventListener('change',event=>{
+ if(event.target.closest('#task-collection-settings'))paintCollectionScene();
  if(!event.target.matches('[data-collector-enable]'))return;
  event.target.closest('[data-collector]').querySelector('[data-collector-options]').hidden=!event.target.checked;
 });
