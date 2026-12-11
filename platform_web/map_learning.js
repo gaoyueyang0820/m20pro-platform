@@ -1,24 +1,39 @@
 'use strict';
-function learningPanel(){
- return `<section class="card learning-panel"><div class="learning-title"><div><strong>行走中优化地图</strong><p>行走时采集地图更新，保存为新版本。</p></div><label class="learning-switch"><input type="checkbox" role="switch" id="map-learning-toggle" aria-label="行走中优化地图"><span></span></label></div><div id="map-learning-message" role="status">等待状态</div><div class="learning-metrics"><span id="map-learning-count">0 帧</span><span id="map-learning-base">活动地图</span>${btn('保存地图更新','map-learning-generate','small')}</div><div id="map-learning-revisions"></div><small>新版本保留旧区域；点击启用后用于导航。</small></section>`;
+function mapLearningSwitch(){
+ return `<label class="card learning-panel learning-title"><strong>行走中优化地图</strong>
+  <span class="learning-switch"><input type="checkbox" role="switch" id="map-learning-toggle"><span aria-hidden="true"></span></span></label>`;
 }
-// The optional map-refinement switch lives below the driving workspace, not above
-// the camera or the navigation map. It remains available without crowding the
-// primary task.
-{
- const oldMotion=motion;motion=function(){const markup=oldMotion(),container=document.createElement('div');container.innerHTML=markup;
-  const target=container.querySelector('#drive-advanced');if(target)target.insertAdjacentHTML('afterbegin',learningPanel());return container.innerHTML;};
+function mapLearningVersions(){
+ return `<section class="card learning-panel"><strong>行走地图更新</strong>
+  <div id="map-learning-message" role="status"></div>
+  <div class="learning-metrics"><span id="map-learning-count"></span><span id="map-learning-base"></span>
+   ${btn('保存地图更新','map-learning-generate','small','',true)}</div>
+  <div id="map-learning-revisions"></div></section>`;
 }
+let pendingLearningValue=null;
 function paintLearning(){
- const r=S?.map_learning;if(!r||!$('#map-learning-toggle'))return;
- $('#map-learning-toggle').checked=!!r.enabled;
+ const r=S?.map_learning,toggle=$('#map-learning-toggle');
+ if(toggle){
+  toggle.disabled=!r||pendingLearningValue!==null;
+  toggle.checked=pendingLearningValue??Boolean(r?.enabled);
+ }
+ if(!r||!$('#map-learning-revisions'))return;
  text('map-learning-message',(r.demo?'离线演示 · ':'')+(r.message||'尚未开启'));
  text('map-learning-count',(r.total_frames??r.frames??0)+' 帧累计 · 本轮 '+(r.frames||0)+' 帧');text('map-learning-base',r.base||'当前活动地图');
  const button=$('[data-ui="map-learning-generate"]');if(button)button.disabled=!r.frames||r.state==='generating';
  html('map-learning-revisions',(r.revisions||[]).slice().reverse().slice(0,3).map(v=>`<div class="learning-version"><div><strong>${esc(v.name)}</strong><small>${v.report.frames} 帧 · 稳定点 ${v.report.stable_points} · 栅格更新 ${v.report.occupied_added+v.report.free_updated}</small></div><button class="btn small" data-learning-apply="${esc(v.name)}" ${S.maps.some(m=>m.verified_for_robot&&m.robot_map_name===v.name)?'disabled':''}>${S.maps.some(m=>m.verified_for_robot&&m.robot_map_name===v.name)?'当前使用':'启用此版本'}</button></div>`).join(''));
 }
 const learningUpdate=update;update=function(){learningUpdate();paintLearning();paintGoalPlan();};
-document.addEventListener('change',async e=>{if(e.target.id!=='map-learning-toggle')return;const el=e.target;el.disabled=true;try{await api('/api/maps/refinement',{action:el.checked?'enable':'disable'});await fetchState();}catch(err){el.checked=!!S.map_learning?.enabled;}finally{el.disabled=false;}});
+document.addEventListener('change',async event=>{
+ if(event.target.id!=='map-learning-toggle'||pendingLearningValue!==null)return;
+ pendingLearningValue=event.target.checked;paintLearning();
+ try{
+  await api('/api/maps/refinement',{action:pendingLearningValue?'enable':'disable'});
+  await fetchState();
+ }catch{
+  // The API surfaces the error. Restore the last reported state below.
+ }finally{pendingLearningValue=null;paintLearning();}
+});
 ui['map-learning-generate']=async()=>{await api('/api/maps/refinement',{action:'generate'});await fetchState();};
 document.addEventListener('click',async e=>{const b=e.target.closest('[data-learning-apply]');if(!b)return;try{
  if(S.nav.status==='running'||S.nav.status==='cancelling'||S.velocity.some(v=>v!==0))throw Error('先结束导航并停稳，再启用地图更新');
