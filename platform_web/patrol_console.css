@@ -92,9 +92,6 @@
 .patrol-fields .map-flow { margin: 10px 0 0; box-shadow: none; }
 .patrol-fields .collector-list { margin-top: 8px; }
 .patrol-waypoint-tools { display: flex; gap: 6px; align-items: center; margin: 8px 0; }
-.patrol-draft-tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 0; }
-.patrol-draft-tools button { border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; color: var(--ink-2); background: var(--surface-2); font-size: 12px; }
-.patrol-draft-tools button:hover { color: var(--brand-dark); border-color: var(--brand); }
 .patrol-map-tools [aria-expanded="true"] { display: none; }
 .patrol-editor { scroll-margin-block: 120px 34px; }
 .patrol-waypoint-tools b { margin-right: auto; font-size: 12px; }
@@ -122,16 +119,17 @@
 .patrol-speed { display: flex; justify-content: space-between; margin-top: 6px; font-size: 11px; }
 .patrol-speed output { font-variant-numeric: tabular-nums; }
 .patrol-readiness { margin: 0; padding: 3px 13px 8px; }
-.patrol-execution .route-action-bar { position: static; padding: 9px 12px 4px; border: 0; box-shadow: none; background: transparent; }
-.patrol-execution [data-ui="pause-nav"]:disabled, .patrol-execution [data-ui="resume-nav"]:disabled { display: none; }
-.patrol-execution .btn.primary { min-width: 100px; }
-.patrol-plan-status { padding: 5px 12px; font-size: 12px; }
-.patrol-execution #nav-feedback { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; padding: 0 12px 8px; }
-.patrol-execution #nav-feedback .kv { display: flex; gap: 6px; border: 0; padding: 2px 0; }
-.patrol-execution #nav-feedback .help { flex-basis: 100%; }
-.patrol-execution[data-status="idle"] #nav-feedback .kv,
-.patrol-execution[data-status="idle"] #nav-feedback .help:not([id]):not(.nav-progress-warning):not(.red) { display: none; }
-#patrol-station-results:not(:empty) { margin-top: 10px; }
+.drive-selection { margin: 2px 13px 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.drive-selection fieldset { min-width: 0; margin: 0 0 7px; padding: 0; border: 0; }
+.drive-selection legend { padding: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--ink); }
+.drive-selection legend small { margin-left: 5px; color: var(--muted); font-weight: 400; }
+.drive-choices { display: flex; flex-wrap: wrap; gap: 4px; }
+.drive-choices .btn { padding: 0 8px; min-height: 30px; }
+.drive-choices .btn.active { color: var(--brand-dark); background: var(--brand-soft); border-color: #8cc9b8; }
+.patrol-execution .route-action-bar { position: static; padding: 12px 14px 4px; border: 0; box-shadow: none; background: transparent; }
+.patrol-plan-status { padding: 6px 14px 0; font-size: 12px; }
+.patrol-execution #nav-feedback { padding: 8px 14px 14px; }
+#patrol-station-results:not(:empty) { margin: 0 14px 14px; }
 .patrol-equipment { margin-top: 12px; }
 .patrol-device-settings { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,280px),1fr)); gap: 12px; align-items: start; margin: 0; }
 .patrol-jumps { display: none; }

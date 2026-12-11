@@ -402,7 +402,7 @@ function navigationIntent(){
 function navigationActions(single){
  const run=single?btn('执行导航','go-goal','primary','play'):btn('执行巡检','start-nav','primary','play');
  const replan=single&&points.length?btn('重新规划','goal-replan','small'):'';
- return run+replan+btn('暂停','pause-nav','','',S.nav.status!=='running')+btn('继续','resume-nav','','',S.nav.status!=='paused')+btn('结束任务','cancel-nav','danger');
+ return btn('撤销一点','undo-waypoint','small ghost','',!points.length)+btn('保存路线','save-route','','file')+run+replan+btn('暂停','pause-nav','','',S.nav.status!=='running')+btn('继续','resume-nav','','',S.nav.status!=='paused')+btn('结束任务','cancel-nav','danger');
 }
 function routeInspector(){
  const name=S.routes.find(route=>route.id===routeId)?.name||'新路线';
@@ -415,8 +415,7 @@ function routeInspector(){
   ${collectionSceneButtons()}
   <div class="patrol-fields" id="route-pane-points" data-route-fields="points" hidden>
    <div class="form-grid">${mapSelect().replace('当前编辑地图','导航地图')}${field('路线名称','route-name',name)}</div>
-   <div class="patrol-waypoint-tools"><b id="point-count">${points.length} 个点</b>
-    ${btn('撤销一点','undo-waypoint','small')}${btn('保存路线','save-route','small','file')}</div>
+   <div class="patrol-waypoint-tools"><b id="point-count">${points.length} 个点</b></div>
    <div id="waypoints" class="waypoints"></div>
    <div id="goal-position" class="help"></div>
   </div>
@@ -439,6 +438,8 @@ function routeInspector(){
  </section>`;
 }
 function compactDrivePanel(){
+ const modes=[['normal',0,'常规 / 手动'],['aux',2,'辅助 / 避障'],['nav',1,'自主导航']];
+ const gaits=[['basic','标准基础'],['standard_stair','标准楼梯'],['flat','敏捷平地'],['stair','敏捷楼梯'],['platform','兼容高台']];
  const directions=[['左转','↶','0,0,1'],['前进','↑','1,0,0'],['右转','↷','0,0,-1'],
   ['左移','←','0,1,0'],['停止','停',null],['右移','→','0,-1,0'],null,['后退','↓','-1,0,0'],null];
  return `<section class="patrol-drive card" id="patrol-remote">
@@ -453,6 +454,15 @@ function compactDrivePanel(){
     <input class="range" id="motion-speed" type="range" min="0.05" max="0.7" step="0.05" value="0.5">
     <small>WASD 平移 · Q/E 转向 · 松开停止</small>
    </div>
+  </div>
+  <div class="drive-selection">
+   <fieldset><legend>使用模式</legend><div class="drive-choices">
+    ${modes.map(([key,id,label])=>`<button type="button" class="btn small" data-action="mode_${key}" data-mode="${id}">${label}</button>`).join('')}
+   </div></fieldset>
+   <fieldset><legend>步态 <small>切换前先停止运动</small></legend><div class="drive-choices">
+    ${gaits.map(([key,label])=>cmd(label,'gait_'+key,'small')).join('')}
+   </div></fieldset>
+   <p id="drive-mode-state" class="help"></p>
   </div><p class="patrol-readiness" id="motion-readiness" ${S.mode==='demo'?'hidden':''}></p>
  </section>`;
 }
@@ -468,18 +478,15 @@ function routeEditorPage(){
    <div class="patrol-deck">${patrolObservation(drive.signal)}${routeInspector()}${navigationMapCard()}</div>
    <div class="patrol-operations">${compactDrivePanel()}
     <section class="patrol-execution card" id="patrol-route">
-     <header class="patrol-panel-head"><h2>${icon('navigation')}任务执行</h2><span class="pill" id="nav-status">待命</span></header>
-     <div class="patrol-draft-tools"><button type="button" data-open-route-pane="points" id="patrol-draft-count">航点</button>
-      <button type="button" data-open-route-pane="collection" id="patrol-collection-count">沿途采集</button>
-      <button type="button" data-open-route-pane="library">路线库</button></div>
+     <div class="card-header"><h2 class="card-title">${icon('navigation')}任务执行</h2><span class="pill blue" id="nav-status">待命</span></div>
      <div class="route-action-bar" id="nav-action-bar">${navigationActions(single)}</div>
-     <p id="goal-plan-status" class="patrol-plan-status">在地图上选定目标</p>
-     <div id="nav-feedback"></div>
+     <p id="goal-plan-status" class="patrol-plan-status" ${points.length?'':'hidden'}>在地图上选定目标</p>
+     <div id="nav-feedback" class="card-pad"></div>
+     <div id="patrol-station-results"></div>
     </section>
    </div>
-   <div id="patrol-station-results"></div>
-   <section class="patrol-equipment" aria-label="步态、照明与设备设置">
-    <div class="patrol-device-settings">${drive.posture}${drive.lighting}${drive.power}</div><div id="drive-advanced"></div>
+   <section class="patrol-equipment" aria-label="照明与设备设置">
+    <div class="patrol-device-settings">${drive.lighting}${drive.power}</div><div id="drive-advanced"></div>
    </section>
   </div>`;
 }
@@ -488,11 +495,7 @@ function refreshNavActions(){
  navIntent=navigationIntent();
  const single=navIntent==='goal';
  bar.innerHTML=navigationActions(single);
- text('patrol-draft-count','航点 · '+points.length);
- text('patrol-collection-count','采集方案 · '+(matchingCollectionScene(taskCollectorOptions())?.name||'自定义'));
-
- const undo=$('[data-ui="undo-waypoint"]');if(undo)undo.disabled=!points.length;
- const status=$('#goal-plan-status');if(status&&!single)status.textContent='按顺序前往航点，点击“执行巡检”开始。';
+ const status=$('#goal-plan-status');if(status)status.hidden=!points.length;if(status&&!single)status.textContent='按顺序前往航点，点击“执行巡检”开始。';
 }
 motion=function(){
  mapTool='waypoint';
@@ -675,8 +678,6 @@ update=function(){
  if(S?.nav.stop_reason==='waypoint_pause'&&S.nav.status==='paused')text('nav-status','任务点已到达 · 等待继续');
  const navDisplay=typeof navigationFeedback==='function'?navigationFeedback(S?.nav):null;if(navDisplay){text('nav-status',navDisplay.label);html('nav-feedback',navDisplay.html);}
  if(page==='motion'){
-  const execution=$('#patrol-route');
-  if(execution)execution.dataset.status=navStatus||'idle';
   const offline=S.mode==='live'&&!S.online;
   if(!offline&&(running||stopping))text('motion-readiness',stopping?'等待停车确认':'接管后可手动驾驶');
   const takeover=$('[data-ui="nav-takeover"]');

@@ -7,7 +7,6 @@ function driveConsolePanels(){
  const cards=[...layout.querySelectorAll('.card')];
  const take=title=>cards.find(c=>c.querySelector('h2')?.textContent.includes(title))?.outerHTML||'';
  return {
-  posture:take('姿态与步态'),
   lighting:take('照明与方向'),
   power:take('电源与充电')
  };
