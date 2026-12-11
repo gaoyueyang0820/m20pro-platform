@@ -3,15 +3,14 @@
 // Page copy for the primary work pages; module/tab navigation is rendered by app.js.
 Object.assign(pages,{
  overview:['概览','OVERVIEW','设备连接、运行状态与当前任务的统一视图。'],
- motion:['手动驾驶','DRIVE','相机画面、底盘遥控与步态模式。'],
+ motion:['手动驾驶','DRIVE CONSOLE','手动遥控、地图导航与多点巡检。'],
  maps:['建图与地图','MAPPING','建图采集、地图库与点云。'],
- navigation:['导航与巡检','NAVIGATION','单点导航任务与多航点巡检路线的规划与执行。']
 });
 overview=function(){
  const entry=(key,title,tip)=>`<button type="button" data-page="${key}"><span class="q-icon">${icon(key)}</span><span><strong>${title}</strong><small>${tip}</small></span><span class="arrow">›</span></button>`;
- const entries=[['motion','手动驾驶','相机、遥控与步态模式'],['navigation','导航与巡检','单点导航与多航点巡检'],['maps','建图与地图','建图采集、地图库与点云'],['autonomy','自主作业','自主探索与人员跟随'],['vision','视觉识别','相机预览、人员与 PPE 检测'],['diagnostics','故障与日志','错误码与原始回包排查']];
+ const entries=[['motion','手动驾驶','手动遥控、地图导航与多点巡检'],['maps','建图与地图','建图采集、地图库与点云'],['autonomy','自主作业','自主探索与人员跟随'],['vision','视觉识别','相机预览、人员与 PPE 检测'],['diagnostics','故障与日志','错误码与原始回包排查']];
  const entryColumn=list=>`<div class="quick-entry">${list.map(([key,title,tip])=>entry(key,title,tip)).join('')}</div>`;
- return heading(btn('导出状态','export','','download')+btn('连接机器人','connect-modal','primary','link'))+
+ return heading(btn('导出状态','export','','download')+btn('连接机器人','connect-modal','','link')+btn('打开驾驶控制台','goto-motion','primary','navigation'))+
  `<div class="kpi-grid">
    <div class="card kpi"><div class="kpi-label">${icon('link')}设备连接</div><div class="kpi-value" id="kpi-online">在线<small>DEMO</small></div><div class="kpi-note"><span class="dot"></span><span id="kpi-ip">本地演示环境</span></div></div>
    <div class="card kpi"><div class="kpi-label">${icon('battery')}双电池电量</div><div class="kpi-value" id="kpi-battery">—</div><div class="kpi-note" id="kpi-battery-note">前侧 / 后侧电池</div><svg class="kpi-graph" viewBox="0 0 100 40"><path d="M1 31L15 24 28 27 40 17 53 20 66 13 81 15 99 6" fill="none" stroke="#70bfa5" stroke-width="1.5"/></svg></div>
@@ -109,6 +108,7 @@ mapsPage=function(){
   <div class="mapping-layout">
    <aside class="mapping-sidebar">
     ${card('我的地图','<div class="map-library-toolbar"><input id="map-library-search" type="search" placeholder="搜索地图名称或编号" aria-label="搜索地图"><div><span id="map-library-count" class="help"></span><button class="text-button" data-ui="map-library-trash">回收站</button></div></div><div id="map-batch-bar" class="map-batch-bar" hidden></div><div id="remote-map-list" class="compact-map-library"></div><p id="map-disk" class="help card-pad"></p>','maps',`<div class="button-row"><span id="map-library-source" class="pill ${S.mode==='demo'?'amber':'gray'}">${S.mode==='demo'?'演示 NOS':'NOS'}</span>${btn('编辑地图','map-library-edit','small')}</div>`)}
+    ${mapLearningVersions()}
     <section class="card card-pad selected-map-work"><div><strong id="selected-map-info">请选择一张地图</strong><p class="help">选择地图后可用于导航、导出或继续补扫。</p></div>${select('栅格','remote-grid-id',[[0,'栅格 0']])}<div class="button-row">${btn('用于导航','map-use-navigation','primary','navigation')}</div><h4 class="field-heading">导出与维护</h4><div class="button-row">${btn('导出地图包','export-selected-map','')}${btn('补扫与版本','map-project','')}</div></section>
    </aside>
    <div class="mapping-visuals">
@@ -201,7 +201,6 @@ function drawScan(){
 }
 
 let navIntent='goal';
-const originalNavPage=navPage;
 function logicalMapKey(map){return JSON.stringify([map.robot_ip||null,map.robot_map_name||map.name,map.grid_id||0,map.origin,map.resolution,map.width,map.height,!!map.demo]);}
 mapSelect=function(){
  const groups=new Map();for(const map of S.maps){const key=logicalMapKey(map),old=groups.get(key);if(!old||map.id===mapId||old.id!==mapId&&map.verified_for_robot&&!old.verified_for_robot)groups.set(key,map);}
@@ -209,56 +208,129 @@ mapSelect=function(){
 };
 renderRoutes=function(){
  const selected=selectedMap(),key=selected&&logicalMapKey(selected);
- const routes=S.routes.filter(r=>{const m=S.maps.find(m=>m.id===r.map_id);return m&&(page!=='navigation'||logicalMapKey(m)===key);});
- const markup=routes.map(r=>`<div class="route-row"><div><strong>${esc(r.name)}</strong><small>${r.points.length} 个航点 · ${r.options?.pause_at_point?'每点暂停':'自动接续'}${page==='tasks'?' · '+esc(S.maps.find(m=>m.id===r.map_id)?.name):''}</small></div><div><button class="btn small" data-route-load="${esc(r.id)}">编辑</button><button class="btn small primary" data-route-run="${esc(r.id)}">执行</button><button class="btn small ghost" data-route-delete="${esc(r.id)}" aria-label="删除路线">×</button></div></div>`).join('')||empty('常用巡检路线',page==='navigation'&&navIntent==='goal'?'单个目标无需保存；固定巡检任务可切换到多点巡检。':'点击地图添加航点，然后保存路线。','navigation');const list=$('#route-list');if(list&&list._routeMarkup!==markup){list.innerHTML=markup;list._routeMarkup=markup;}
+ const routes=S.routes.filter(r=>{const m=S.maps.find(m=>m.id===r.map_id);return m&&(page!=='motion'||logicalMapKey(m)===key);});
+ const markup=routes.map(r=>`<div class="route-row"><div><strong>${esc(r.name)}</strong><small>${r.points.length} 个航点 · ${r.options?.pause_at_point?'每点暂停':'自动接续'}${page==='tasks'?' · '+esc(S.maps.find(m=>m.id===r.map_id)?.name):''}</small></div><div><button class="btn small" data-route-load="${esc(r.id)}">编辑</button><button class="btn small primary" data-route-run="${esc(r.id)}">执行</button><button class="btn small ghost" data-route-delete="${esc(r.id)}" aria-label="删除路线">×</button></div></div>`).join('')||empty('常用巡检路线',page==='motion'&&navIntent==='goal'?'单个目标无需保存；固定巡检任务可切换到多点巡检。':'点击地图添加航点，然后保存路线。','navigation');const list=$('#route-list');if(list&&list._routeMarkup!==markup){list.innerHTML=markup;list._routeMarkup=markup;}
 };
-function navigationDrivePanel(){
- return `<details class="navigation-drive">
-  <summary><span class="navigation-drive-title">${icon('motion')}<strong>手动接管</strong></span><span id="nav-drive-state"></span></summary>
-  <div class="navigation-drive-body">
-   ${btn('接管驾驶','nav-takeover','small')}
-   <div class="mapping-dpad" role="group" aria-label="手动驾驶方向">
-    <button data-velocity="0,0,1" aria-label="左转">↶</button>
-    <button data-velocity="1,0,0" aria-label="前进">↑</button>
-    <button data-velocity="0,0,-1" aria-label="右转">↷</button>
-    <button data-velocity="0,1,0" aria-label="左移">←</button>
-    <button class="center" data-action="stop">停止</button>
-    <button data-velocity="0,-1,0" aria-label="右移">→</button>
-    <span></span><button data-velocity="-1,0,0" aria-label="后退">↓</button><span></span>
-   </div>
-   <div class="navigation-drive-speed">
-    <div class="range-label"><label for="motion-speed">遥控幅度</label><output for="motion-speed" id="speed-label">0.50</output></div>
-    <input id="motion-speed" class="range" type="range" min="0.05" max="0.7" step="0.05" value="0.5">
-   </div>
-   <small id="motion-readiness"></small>
-  </div>
- </details>`;
+// View changes only replace the observation surface. The route draft stays mounted.
+const patrolViewByMode={demo:'front',live:'front'};
+let initialRouteSection={collection:'patrol-collection',route:'patrol-editor'}[new URLSearchParams(location.search).get('panel')];
+function patrolObservation(signal=''){
+ const views=[['front','前视'],['rear','后视'],['both','双视角']];
+ return `<section class="patrol-observation" aria-label="现场视图">
+  <header class="patrol-panel-head"><h2>${icon('vision')}现场视图</h2>
+   <div class="patrol-feed-status">${signal}<span>${S.mode==='demo'?'离线演示':'M20 Pro'}</span></div></header>
+  <div id="patrol-viewport"></div>
+  <div class="patrol-view-bar" role="group" aria-label="观察视角">
+   ${views.map(([view,label])=>`<button type="button" data-patrol-view="${view}">${label}</button>`).join('')}
+   <div class="patrol-view-actions">${btn('重连画面','drive-camera-retry','small')}${btn('视觉识别','drive-vision','small')}</div>
+  </div></section>`;
+}
+function showPatrolView(view){
+ const viewport=$('#patrol-viewport');
+ if(!viewport||viewport.dataset.view===view)return;
+ for(const cam of ['front','rear'])cameraClose(cam);
+ viewport.dataset.view=view;
+ for(const button of $$('[data-patrol-view]'))button.setAttribute('aria-pressed',String(button.dataset.patrolView===view));
+ const cameras=activeDriveCameras();
+ const message=S.mode==='demo'?'离线演示 · 未接入相机':S.online?'正在连接相机…':'等待机器人连接';
+ viewport.innerHTML=cameras.map(cam=>{
+  const label=cam==='rear'?'后视':'前视';
+  return `<div class="camera-feed"><img id="camera-${cam}" alt="${label}相机" hidden>
+   <div id="placeholder-${cam}" class="camera-placeholder">${icon('vision')}<strong>${message}</strong></div>
+   <div class="camera-hud"><span>${label}</span><span id="cam-${cam}-tag">${S.mode==='demo'?'无视频流':'等待画面'}</span></div></div>`;
+ }).join('');
+ if(S.mode==='live')for(const cam of cameras)cameraOpen(cam);
 }
 function navigationMapCard(){
- const placeholder=S.mode==='demo'?'演示模式没有实时画面':S.online?'正在连接前视相机…':'等待机器人连接';
- const actions=`<div class="navigation-map-actions">
-  <button type="button" class="btn small" id="nav-camera-toggle" data-ui="nav-camera-toggle" aria-expanded="false" aria-controls="nav-camera-preview">${icon('vision')}前视</button>
-  <span class="pill blue" id="nav-status">待命</span>
- </div>`;
- const map=`<div class="navigation-map-stage">
-  ${mapStage()}
-  <section class="nav-camera-preview" id="nav-camera-preview" aria-label="前视相机" hidden>
-   <div class="nav-camera-header"><strong>前视</strong><span id="cam-front-tag"></span>
-    <button type="button" data-ui="nav-camera-toggle" aria-label="关闭前视">×</button>
-   </div>
-   <div class="camera-feed">
-    <img id="camera-front" alt="前视相机画面" hidden>
-    <div id="placeholder-front" class="camera-placeholder"><strong>${placeholder}</strong></div>
-   </div>
-  </section>
- </div>`;
- return card('路线地图',map,'maps',actions);
+ return `<section class="patrol-map">
+  <header class="patrol-panel-head"><h2>${icon('maps')}路线地图</h2>
+   <div class="patrol-map-tools"><button type="button" data-console-section="patrol-editor">路线设置</button>
+   <button type="button" data-ui="patrol-expand-map" aria-pressed="false" aria-controls="patrol-map-stage">展开地图</button></div></header>
+  <div class="navigation-map-stage" id="patrol-map-stage">${mapStage()}</div></section>`;
 }
+function paintPatrolDeck(){
+ const deck=$('.patrol-deck');
+ const expanded=deck.classList.contains('map-expanded');
+ const observation=deck.querySelector('.patrol-observation');
+ observation.hidden=expanded;
+ const toggle=deck.querySelector('[data-ui="patrol-expand-map"]');
+ toggle.textContent=expanded?'恢复双栏':'展开地图';
+ toggle.setAttribute('aria-pressed',String(expanded));
+ if(!observation.hidden){showPatrolView(patrolViewByMode[S.mode]);return;}
+ const viewport=$('#patrol-viewport');
+ if(viewport.dataset.view){
+  for(const cam of ['front','rear'])cameraClose(cam);
+  viewport.replaceChildren();delete viewport.dataset.view;
+ }
+}
+ui['patrol-expand-map']=()=>{
+ $('.patrol-deck').classList.toggle('map-expanded');
+ paintPatrolDeck();
+};
+document.addEventListener('click',event=>{
+ if(event.target.closest('[data-route-load]')&&page==='motion'){
+  $('#patrol-waypoints')?.scrollIntoView({block:'start'});
+ }
+ const jump=event.target.closest('[data-console-section]');
+ if(jump)document.getElementById(jump.dataset.consoleSection)?.scrollIntoView({block:'start'});
+ const choice=event.target.closest('[data-patrol-view]');
+ if(!choice)return;
+ patrolViewByMode[S.mode]=choice.dataset.patrolView;
+ showPatrolView(choice.dataset.patrolView);
+});
+const collectionScenes=[
+ {name:'通道巡查',icon:'navigation',title:'沿线查看通行情况',note:'通过相机查看路线，在地图上指定停靠点。',kinds:[]},
+ {name:'工区人员清点',icon:'vision',title:'沿线统计可见人数',note:'用所选相机定时统计人数，结果随本次任务保存。',kinds:['people_count']},
+ {name:'环境监测',icon:'sensors',title:'读取现场监测仪表',note:'从物联网设备目录选择仪表，按间隔采集读数。',kinds:['iot_readings']},
+ {name:'人员与设备联检',icon:'tasks',title:'同时记录人数和仪表读数',note:'相机与仪表可分别设置采集间隔，记录归入同一任务。',kinds:['people_count','iot_readings']}
+];
+function collectionSceneButtons(){
+ return `<div id="collection-scenes" role="group" aria-label="采集场景">
+  ${collectionScenes.map((scene,index)=>`<button type="button" data-scene="${index}" ${scene.kinds.every(kind=>(S.task_collectors||[]).some(type=>type.kind===kind))?'':'disabled'}>${icon(scene.icon)}${scene.name}</button>`).join('')}
+ </div>`;
+}
+function matchingCollectionScene(specs){
+ return collectionScenes.find(item=>item.kinds.length===specs.length&&item.kinds.every(kind=>specs.some(spec=>spec.kind===kind)));
+}
+function paintCollectionScene(){
+ const host=$('#collection-plan');if(!host)return;
+ const specs=taskCollectorOptions();
+ const scene=matchingCollectionScene(specs);
+ for(const button of $$('[data-scene]'))button.setAttribute('aria-pressed',String(collectionScenes[Number(button.dataset.scene)]===scene));
+ text('collection-scene-title',scene?.title||'自定义沿途采集');
+ text('collection-scene-note',scene?.note||'沿路线执行已选的采集项。');
+ const people=specs.find(item=>item.kind==='people_count'),iot=specs.find(item=>item.kind==='iot_readings');
+ text('scene-timing',specs.length?'采集触发 · 沿途定时':'沿途自动采集未启用');
+ const kits=[['motion','M20 Pro','轮足底盘']];
+ const cameraNames={front:'机身前视',rear:'机身后视',ball:'外接球机'};
+ if(people)kits.push(['vision',cameraNames[people.camera]||'相机',`人数统计 · 每 ${people.interval_s||'—'} 秒`]);
+ if(iot){
+  const ids=iot.device_ids||(iot.device_id?[iot.device_id]:[]);
+  kits.push(['sensors',ids.length?iotSummary(ids):'待选择仪表',`物联网读数 · 每 ${iot.interval_s||'—'} 秒`]);
+ }
+ if(!specs.length)kits.push(['vision','前后相机','手动查看']);
+ html('collection-kit',kits.map(([key,name,detail])=>`<div>${icon(key)}<span><strong>${esc(name)}</strong><small>${esc(detail)}</small></span></div>`).join(''));
+}
+document.addEventListener('click',event=>{
+ const button=event.target.closest('[data-scene]');if(!button)return;
+ const scene=collectionScenes[Number(button.dataset.scene)];
+ for(const row of $$('#task-collection-settings [data-collector]')){
+  const toggle=row.querySelector('[data-collector-enable]');
+  const wanted=scene.kinds.includes(row.dataset.collector);
+  if(toggle.checked!==wanted){toggle.checked=wanted;toggle.dispatchEvent(new Event('change',{bubbles:true}));}
+ }
+ const deviceInput=$('#task-collection-settings [data-iot-selection]');
+ if(scene.kinds.includes('iot_readings')&&deviceInput&&!iotSelected(deviceInput).length)$('#collection-config').open=true;
+ paintCollectionScene();
+});
 function taskCollectionSettings() {
  const saved=S.routes?.find(route=>route.id===routeId)?.options?.collectors||[];
  const types=S.task_collectors||[];
  if(!types.length)return '';
- return `<section id="task-collection-settings" class="route-advanced" aria-labelledby="task-collection-title"><h4 id="task-collection-title" class="field-heading">沿途采集</h4>
+ return `<section id="task-collection-settings" aria-label="沿途采集">
+ <div id="collection-plan"><h3 id="collection-scene-title"></h3><p id="collection-scene-note"></p><div id="collection-kit"></div></div>
+ <div class="scene-triggers"><span id="scene-timing"></span><button type="button" class="btn small" data-console-section="patrol-waypoints">设置到点采集</button></div>
+ <details id="collection-config" open><summary>调整采集配置</summary>
  <div class="collector-list">${types.map(type=>{
   const current=saved.find(item=>item.kind===type.kind);
   const fields=type.fields.map(field=>{
@@ -279,7 +351,7 @@ function taskCollectionSettings() {
     <label class="field">采集间隔（秒）<input data-collector-interval type="number"
      min="${type.min_interval_s}" max="${type.max_interval_s}" step="1" value="${current?.interval_s??type.interval_s}"></label>
    </div></div>`;
- }).join('')}</div></section>`;
+ }).join('')}</div></details></section>`;
 }
 
 function taskCollectorOptions() {
@@ -301,45 +373,89 @@ function navigationIntent(){
 function navigationActions(single){
  const run=single?btn('执行导航','go-goal','primary','play'):btn('执行巡检','start-nav','primary','play');
  const replan=single&&points.length?btn('重新规划','goal-replan','small'):'';
- return btn('撤销一点','undo-waypoint','small ghost')+btn('保存路线','save-route','','file')+run+replan+btn('暂停','pause-nav')+btn('继续','resume-nav')+btn('结束任务','cancel-nav','danger');
+ return btn('撤销一点','undo-waypoint','small ghost','',!points.length)+btn('保存路线','save-route','','file')+run+replan+btn('暂停','pause-nav','','',S.nav.status!=='running')+btn('继续','resume-nav','','',S.nav.status!=='paused')+btn('结束任务','cancel-nav','danger');
+}
+function routeInspector(){
+ return `<section class="patrol-editor card" id="patrol-editor" aria-label="路线设置">
+  <div class="card-header"><h2 class="card-title">${icon('navigation')}路线设置</h2></div>
+  <div class="patrol-fields">
+   <div class="route-options">
+    ${select('寻路方式','route-navigation-engine',[['native','原厂导航'],['gos','GOS 机载寻路']])}
+    ${select('电脑断联后','disconnect-policy',[['stop','停车'],['finish','完成任务后停车'],['return','立即沿原路返回'],['finish_return','完成任务后沿原路返回']])}
+    ${select('到点后','route-arrival',[['continue','自动前往下一点，终点结束'],['pause','每个任务点暂停']])}
+    ${select('到达朝向','goal-yaw-mode',[['auto','自动朝向'],['manual','指定朝向']])}
+    <div id="goal-yaw-field" hidden>${field('到达朝向 / 度','goal-yaw',0,'number')}</div>
+   </div>
+   <p id="disconnect-policy-help" class="help" role="status"></p>
+   <div id="map-navigation-flow"></div><p id="navigation-executor-status" class="help" role="status"></p>
+    <details id="dock-route-settings" class="route-advanced" open ${points.some(p=>p.type===3)?'':'hidden'}><summary>原厂导航参数</summary><div class="form-grid">${select('行进方式','nav-mode',[[1,'自主导航'],[0,'分段直线']])}${select('导航速度','nav-speed',[[1,'低速'],[0,'正常'],[2,'高速']])}${select('路径步态','nav-gait',[['flat','敏捷平地'],['stair','敏捷楼梯']])}${select('运动朝向','nav-manner',[[0,'前进'],[1,'倒退']])}</div></details>
+   <section id="patrol-waypoints" aria-labelledby="waypoint-heading">
+    <header><h3 id="waypoint-heading">行进顺序</h3><span id="point-count"></span></header>
+    <p id="goal-position" class="help"></p><ol id="waypoints"></ol>
+   </section>
+  </div>
+ </section>
+ <section id="patrol-collection" class="card patrol-editor" aria-label="沿途采集">
+  <div class="card-header"><h2 class="card-title">${icon('sensors')}沿途采集</h2></div>
+  ${collectionSceneButtons()}
+  <div class="patrol-fields">${taskCollectionSettings()||'<p class="help">暂无可选采集项</p>'}</div>
+ </section>
+ ${card('已保存路线','<div id="route-list" class="card-pad"></div>','navigation')}`;
+}
+function compactDrivePanel(){
+ const modes=[['normal',0,'常规 / 手动'],['aux',2,'辅助 / 避障'],['nav',1,'自主导航']];
+ const gaits=[['basic','标准基础'],['standard_stair','标准楼梯'],['flat','敏捷平地'],['stair','敏捷楼梯'],['platform','兼容高台']];
+ const directions=[['左转','↶','0,0,1'],['前进','↑','1,0,0'],['右转','↷','0,0,-1'],
+  ['左移','←','0,1,0'],['停止','停',null],['右移','→','0,-1,0'],null,['后退','↓','-1,0,0'],null];
+ return `<section class="patrol-drive card" id="patrol-remote">
+  <header class="patrol-panel-head"><h2>${icon('motion')}手动遥控</h2>${btn('接管驾驶','nav-takeover','small')}</header>
+  <div class="patrol-drive-body">
+   <div class="dpad" role="group" aria-label="按住移动，松开停止">
+    ${directions.map(d=>d?`<button type="button" ${d[2]?`data-velocity="${d[2]}"`:'class="center" data-ui="motion-stop"'} aria-label="${d[0]}" title="${d[0]}">${d[1]}</button>`:'<span></span>').join('')}
+   </div>
+   <div class="patrol-drive-options">
+    <div class="patrol-drive-buttons">${cmd('站立','stand','small')}${cmd('趴下','lie','small')}</div>
+    <label class="patrol-speed" for="motion-speed">遥控幅度 <output id="speed-label" for="motion-speed">0.50</output></label>
+    <input class="range" id="motion-speed" type="range" min="0.05" max="0.7" step="0.05" value="0.5">
+    <small>WASD 平移 · Q/E 转向 · 松开停止</small>
+   </div>
+  </div>
+  <div class="drive-selection">
+   <fieldset><legend>使用模式</legend><div class="drive-choices">
+    ${modes.map(([key,id,label])=>`<button type="button" class="btn small" data-action="mode_${key}" data-mode="${id}">${label}</button>`).join('')}
+   </div></fieldset>
+   <fieldset><legend>步态 <small>切换前先停止运动</small></legend><div class="drive-choices">
+    ${gaits.map(([key,label])=>cmd(label,'gait_'+key,'small')).join('')}
+   </div></fieldset>
+   <p id="drive-mode-state" class="help"></p>
+  </div><p class="patrol-readiness" id="motion-readiness" ${S.mode==='demo'?'hidden':''}></p>
+ </section>`;
 }
 function routeEditorPage(){
- const single=navigationIntent()==='goal';
- return heading(btn('任务中心','goto-tasks','','tasks'))+operationPanel()+
- `<div class="route-workspace">
-   <div class="route-map-column">
-    <div class="route-action-bar" id="nav-action-bar">${navigationActions(single)}</div>
-    ${navigationMapCard()}
-    <div id="nav-feedback" class="card nav-feedback-empty"></div>
-    ${navigationDrivePanel()}
-    <div id="patrol-station-results"></div>
+ const single=navigationIntent()==='goal',drive=driveConsolePanels();
+ const name=S.routes.find(route=>route.id===routeId)?.name||'新路线';
+ return heading(btn('停稳并建图','start-map-here','','maps')+btn('任务中心','goto-tasks','','tasks')+cmd('停止运动','stop','danger'))+operationPanel()+
+ `<div class="patrol-console">
+   <div class="patrol-jumps" role="group" aria-label="控制台区段">
+    <button type="button" data-console-section="patrol-remote">手动遥控</button>
+    <button type="button" data-console-section="patrol-map-stage">路线地图</button>
+    <button type="button" data-console-section="patrol-route">任务执行</button>
    </div>
-   <aside class="route-editor card card-pad">
-    ${mapSelect().replace('当前编辑地图','导航地图')}
-    <p id="navigation-executor-status" class="help" role="status"></p>
-    <div class="divider"></div>
-    <h3 id="nav-target-title">导航目标</h3>
-    <div id="goal-position" class="goal-position">尚未选择目标</div>
-    <label class="field">到达朝向<select id="goal-yaw-mode"><option value="auto">自动朝向</option><option value="manual">指定朝向</option></select></label>
-    <div id="goal-yaw-field" hidden>${field('到达朝向 / 度','goal-yaw',0,'number')}</div>
-    <div id="goal-plan-status" class="goal-plan-status">${single?'在地图上选定目标，自动规划可通行路径':'多个航点将按顺序执行；点击“执行巡检”开始。'}</div>
-    <div class="divider"></div>
-    ${field('路线名称','route-name',routeId?(S.routes.find(r=>r.id===routeId)?.name||'新路线'):'新路线')}
-    <div class="form-grid">
-     ${select('寻路方式','route-navigation-engine',[['native','原厂导航'],['gos','GOS 机载寻路']])}
-     ${select('电脑断联后','disconnect-policy',[['stop','停车'],['finish','完成任务后停车'],['return','立即沿原路返回'],['finish_return','完成任务后沿原路返回']])}
-    </div>
-    <p id="disconnect-policy-help" class="help" role="status"></p>
-    <label class="field">到点后<select id="route-arrival"><option value="continue">自动前往下一点，终点结束</option><option value="pause">每个任务点暂停，点击继续</option></select></label>
-    <div class="range-label"><strong>行进顺序</strong><b id="point-count">${points.length} 个点</b></div>
-    <div id="waypoints" class="waypoints"></div>
-    <p class="help">在地图上添加航点后，可直接选择每个航点的到点任务。</p>
-    ${taskCollectionSettings()}
-    <details id="dock-route-settings" class="route-advanced" open ${points.some(p=>p.type===3)?'':'hidden'}><summary>原厂导航参数</summary><div class="form-grid">${select('行进方式','nav-mode',[[1,'自主导航'],[0,'分段直线']])}${select('导航速度','nav-speed',[[1,'低速'],[0,'正常'],[2,'高速']])}${select('路径步态','nav-gait',[['flat','敏捷平地'],['stair','敏捷楼梯']])}${select('运动朝向','nav-manner',[[0,'前进'],[1,'倒退']])}</div></details>
-    <div class="divider"></div>
-    <h3>已保存路线</h3>
-    <div id="route-list"></div>
-   </aside>
+   <div class="patrol-deck">${patrolObservation(drive.signal)}${navigationMapCard()}
+    <div class="patrol-map-pick">${mapSelect().replace('当前编辑地图','导航地图')}${field('路线名称','route-name',name)}</div></div>
+   <div class="patrol-operations">${compactDrivePanel()}
+    <section class="patrol-execution card" id="patrol-route">
+     <div class="card-header"><h2 class="card-title">${icon('navigation')}任务执行</h2><span class="pill blue" id="nav-status">待命</span></div>
+     <div class="route-action-bar" id="nav-action-bar">${navigationActions(single)}</div>
+     <p id="goal-plan-status" class="patrol-plan-status" ${points.length?'':'hidden'}>在地图上选定目标</p>
+     <div id="nav-feedback" class="card-pad"></div>
+     <div id="patrol-station-results"></div>
+    </section>
+   </div>
+   <div class="patrol-route-settings">${routeInspector()}</div>
+   <section class="patrol-equipment" aria-label="照明与设备设置">
+    <div class="patrol-device-settings">${drive.lighting}${drive.power}</div>${mapLearningSwitch()}
+   </section>
   </div>`;
 }
 function refreshNavActions(){
@@ -347,13 +463,11 @@ function refreshNavActions(){
  navIntent=navigationIntent();
  const single=navIntent==='goal';
  bar.innerHTML=navigationActions(single);
- const title=$('#nav-target-title');if(title)title.textContent=single?'导航目标':'巡检航点';
- const status=$('#goal-plan-status');if(status&&!single)status.textContent='按顺序前往航点，点击“执行巡检”开始。';
+ const status=$('#goal-plan-status');if(status)status.hidden=!points.length;if(status&&!single)status.textContent='按顺序前往航点，点击“执行巡检”开始。';
 }
-navPage=function(){
+motion=function(){
  mapTool='waypoint';
- const holder=document.createElement('div');holder.innerHTML=routeEditorPage();
- return holder.innerHTML;
+ return routeEditorPage();
 };
 ui['nav-takeover']=async()=>{await job('/api/nav/manual',{},'暂停路线并切换手动');await fetchState();toast('已切换手动，按住方向键移动');};
 ui['undo-waypoint']=()=>{points.pop();renderPoints();};
@@ -401,19 +515,30 @@ function stationFields(index, point) {
  return row;
 }
 
+function paintWaypointEditor(){
+ const host=$('#waypoints');if(!host)return;
+ const rows=points.map((point,index)=>{
+  const row=document.createElement('li');row.className='route-stop';
+  row.innerHTML=`<div class="route-stop-label"><strong>航点 ${index+1}</strong><small>X ${fmt(point.x,2)} · Y ${fmt(point.y,2)} m</small></div>
+   <label class="field">航点类型<select data-point="${index}" data-key="type">
+    ${[[1,'任务'],[0,'过渡'],[3,'充电']].map(([value,label])=>`<option value="${value}" ${value===point.type?'selected':''}>${label}</option>`).join('')}
+   </select></label>`;
+  row.append(stationFields(index,point));
+  const remove=document.createElement('button');
+  remove.type='button';remove.className='btn small';remove.dataset.removePoint=index;
+  remove.textContent='删除';remove.setAttribute('aria-label','删除航点 '+(index+1));row.append(remove);
+  return row;
+ });
+ host.replaceChildren(...rows);
+ text('goal-position',points.length?'':'点击地图添加第一个航点');
+}
 renderPoints=function(){
- if(page==='navigation')refreshNavActions();
- classicRenderPoints();text('goal-position',points.length?'目标：X '+fmt(points[0].x,2)+' m · Y '+fmt(points[0].y,2)+' m':'尚未选择目标');
- for(const row of $$('#waypoints .waypoint')){
-  const type=row.querySelector('select[data-point]'),index=+type?.dataset.point;if(!Number.isFinite(index))continue;
-  for(const input of row.querySelectorAll('input[data-point]'))input.remove();
-  const typeField=document.createElement('label');typeField.className='field waypoint-type';typeField.textContent='航点类型';typeField.append(type);
-  const summary=document.createElement('span');summary.className='point-position';summary.textContent='航点 '+(index+1)+' · X '+fmt(points[index].x,2)+' / Y '+fmt(points[index].y,2);
-  row.querySelector('button')?.before(summary);row.append(typeField,stationFields(index,points[index]));row.classList.add('waypoint-simple');
- }
+ if(page!=='motion')return classicRenderPoints();
+ refreshNavActions();text('point-count',points.length+' 个点');
+ paintWaypointEditor();drawMap();
 };
 document.addEventListener('change',event=>{
- if(page==='navigation'&&event.target.matches('[data-point][data-key="type"],[data-station-key="camera"],[data-station-key="iot_device_ids"],[data-collector-enable],#route-navigation-engine,#disconnect-policy')){
+ if(page==='motion'&&event.target.matches('[data-point][data-key="type"],[data-station-key="camera"],[data-station-key="iot_device_ids"],[data-collector-enable],#route-navigation-engine,#disconnect-policy')){
   refreshNavActions();paintGoalPlan();
  }
 });
@@ -471,7 +596,12 @@ taskSummary=function(){
 };
 render=function(){
  delete document.body.dataset.page;document.body.dataset.currentPage=page;dayRender();
- if(page==='navigation'){
+ if(page==='motion'){
+  paintPatrolDeck();paintCollectionScene();
+  if(initialRouteSection){
+   document.getElementById(initialRouteSection)?.scrollIntoView({block:'start'});
+   initialRouteSection=null;
+  }
   const options=S.routes.find(r=>r.id===routeId)?.options||{nav_mode:1,speed:1,gait:'flat',manner:0,pause_at_point:false};
   for(const [id,key,fallback] of [['nav-mode','nav_mode',1],['nav-speed','speed',1],['nav-gait','gait','flat'],['nav-manner','manner',0]])if($('#'+id))$('#'+id).value=String(options[key]??fallback);
   if($('#route-arrival'))$('#route-arrival').value=options.pause_at_point?'pause':'continue';
@@ -490,16 +620,15 @@ update=function(){
  else stopBanner?.remove();
  const ready=S?.mode==='demo'||S?.online&&S.basic.HES===0&&S.basic.MotionState===17&&[0,2].includes(S.basic.ControlUsageMode)&&!S.sdk.armed;
  const reason=S?.mode==='demo'?'离线演示 · 不连接机器人':!S?.online?'等待连接机器人':S.basic.HES!==0?'请检查实体急停':S.basic.MotionState!==17?'请先站立并等待就绪':![0,2].includes(S.basic.ControlUsageMode)?'请先切换手动模式':'可以遥控';
- const navStatus=page==='navigation'?S.nav.status:null;
+ const navStatus=page==='motion'?S.nav.status:null;
  const running=navStatus==='running',stopping=navStatus==='cancelling';
  text('motion-readiness',ready&&S.mode!=='demo'?reason+' · '+({4097:'标准基础',4098:'兼容高台',4099:'标准楼梯',12290:'敏捷平地',12291:'敏捷楼梯'}[S.basic.Gait]||'步态待反馈')+(S.basic.ControlUsageMode===2?' · 避障'+(['未启动','空闲','未触发','正在介入'][S.basic.OOA]||'状态未知'):''):reason);
  for(const button of $$('[data-velocity]'))button.disabled=!ready||running||stopping;
  if(S?.nav.stop_reason==='route_complete'&&S.nav.status==='cancelling')text('nav-status','终点已到达 · 正在停止');
  if(S?.nav.stop_reason==='waypoint_pause'&&S.nav.status==='paused')text('nav-status','任务点已到达 · 等待继续');
  const navDisplay=typeof navigationFeedback==='function'?navigationFeedback(S?.nav):null;if(navDisplay){text('nav-status',navDisplay.label);html('nav-feedback',navDisplay.html);}
- if(page==='navigation'){
+ if(page==='motion'){
   const offline=S.mode==='live'&&!S.online;
-  text('nav-drive-state',offline?'实机离线':stopping?'正在停车':running?'导航执行中':navStatus==='paused'?'导航已暂停':S.mode==='demo'?'演示模式':'');
   if(!offline&&(running||stopping))text('motion-readiness',stopping?'等待停车确认':'接管后可手动驾驶');
   const takeover=$('[data-ui="nav-takeover"]');
   if(takeover)takeover.disabled=offline||Boolean(S.background_operation);
@@ -510,6 +639,7 @@ update=function(){
  const pause=$('[data-ui="pause-nav"]'),resume=$('[data-ui="resume-nav"]');if(pause)pause.disabled=S?.nav.status!=='running';if(resume)resume.disabled=S?.nav.status!=='paused';
 };
 document.addEventListener('change',event=>{
+ if(event.target.closest('#task-collection-settings'))paintCollectionScene();
  if(!event.target.matches('[data-collector-enable]'))return;
  event.target.closest('[data-collector]').querySelector('[data-collector-options]').hidden=!event.target.checked;
 });
@@ -571,7 +701,7 @@ ui['start-map-here']=async()=>{
 };
 ui['extend-map']=async()=>{
  const scope=navigationMapScope(),sourcePage=page,selectedBefore=selectedRemote;await loadMapLibrary();if(scope!==navigationMapScope()||page!==sourcePage||selectedBefore&&selectedRemote!==selectedBefore)return;
- const base=page==='navigation'?selectedMap()?.robot_map_name:selectedRemote||mapLibrary.active;
+ const base=page==='motion'?selectedMap()?.robot_map_name:selectedRemote||mapLibrary.active;
  let ready=S.mode==='demo',message='';
  if(!ready){try{const capability=await api('/api/maps/project?name='+encodeURIComponent(base||mapLibrary.active),undefined,true);ready=capability.extension_ready===true&&capability.pipeline_version>=2;message=capability.capability_message||'当前 NOS 服务尚不支持原图续建，请更新服务。';}catch(e){message='机器人续建组件暂未就绪：'+e.message;}}
  if(scope!==navigationMapScope()||page!==sourcePage)return;
@@ -581,7 +711,7 @@ ui['extend-map']=async()=>{
 };
 ui['extension-start']=async()=>{
  const token=workflowExtensionIntent;if(!workflowMapDialogCurrent(token))throw Error('连接或确认窗口已变化，请重新选择续建地图');workflowExtensionIntent=null;
- const base=$('#extension-base').value;const grid=page==='navigation'?(selectedMap()?.grid_id||0):+($('#remote-grid-id')?.value||0);$('#modal').close();
+ const base=$('#extension-base').value;const grid=page==='motion'?(selectedMap()?.grid_id||0):+($('#remote-grid-id')?.value||0);$('#modal').close();
  const result=await job('/api/maps/extend-here',{base,grid_id:grid},'停稳并开始原图续建',()=>token.scope===navigationMapScope());if(!result||token.scope!==navigationMapScope())return;navigate('maps');await loadBuildStatus();if(token.scope===navigationMapScope()&&S.mode==='live'){if($('#live-cloud-topic'))$('#live-cloud-topic').value='/SLAM_ALIGNED_POINTS';ui['cloud-live']().catch(()=>{});}
 };
 const workflowMotionUpdate=update;

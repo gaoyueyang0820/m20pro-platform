@@ -12,7 +12,7 @@ function fixture(){
  const routeButton=element('run');nodes.set('[data-route-run]',routeButton);
  const ctx=vm.createContext({console,performance,setTimeout,clearTimeout,AbortController,crypto:require('node:crypto').webcrypto,
   S:{mode:'live',ip:'fixture',server_instance:'server',connection_generation:1,navigation_preparation:{client_intent_protocol:1,verify_current_localization:true},online:true,pose:{Location:1},mapping:false,autonomy:{active:false},nav:{status:'idle'},maps:[{id:'map',robot_map_name:'room',robot_ip:'fixture',grid_id:0,verified_for_robot:true}],routes:[{id:'route',map_id:'map',points:[{x:2,y:1}],options:{nav_mode:1,speed:1}}]},
-  page:'navigation',location:{hash:'#navigation'},navIntent:'goal',mapId:'map',routeId:null,points:[{x:2,y:1}],pointNavigationEngine:'platform',
+  page:'motion',location:{hash:'#motion'},navIntent:'goal',mapId:'map',routeId:null,points:[{x:2,y:1}],pointNavigationEngine:'platform',
   goalSubmitting:false,goalReplanning:false,goalPlanBusy:false,goalPlanError:'',goalPlanDiagnostics:null,goalPlan:{plan_id:'OLD'},goalPlanKey:'',mapLibrary:{active:'room',maps:[{name:'room',grids:[0]}]},
   ui:{},$:s=>nodes.get(s),text:(id,value)=>{if(nodes.has('#'+id))nodes.get('#'+id).textContent=value;},
   goalKey:()=>[ctx.mapId,ctx.points[0]?.x,ctx.points[0]?.y,ctx.pointNavigationEngine].join('|'),navigationMapReady:()=>true,
@@ -116,7 +116,7 @@ test('pause and manual takeover invalidate pending intent before their existing 
 });
 test('late localization success after target, map, connection, page or visibility change cannot start',async()=>{
  const changes=[f=>{f.ctx.points[0].x=3;},f=>{f.ctx.mapId='other';},f=>{f.ctx.S.ip='other';},
-  f=>{f.ctx.S.connection_generation++;},f=>{f.ctx.S.server_instance='new-server';},f=>{f.ctx.page='motion';f.ctx.location.hash='#motion';},
+  f=>{f.ctx.S.connection_generation++;},f=>{f.ctx.S.server_instance='new-server';},f=>{f.ctx.page='maps';f.ctx.location.hash='#maps';},
   f=>{f.ctx.document.hidden=true;}];
  for(const change of changes){
   const f=fixture(),gate=deferred();f.setResponder((path,data,options,previous)=>path.startsWith('/api/operations')?gate.promise:previous(path));

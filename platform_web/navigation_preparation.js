@@ -57,7 +57,7 @@
   if(settings)settings.hidden=!points.some(p=>p.type===3)&&$('#route-navigation-engine')?.value!=='native';
  }
  function paint(){
-  const busy=!!pending,goal=page==='navigation'&&navIntent==='goal',needs=S?.mode==='live'&&S.pose?.Location!==0;
+  const busy=!!pending,goal=page==='motion'&&navIntent==='goal',needs=S?.mode==='live'&&S.pose?.Location!==0;
   const syncing=typeof navSyncBusy!=='undefined'&&navSyncBusy;
   const diagnostic=typeof goalPlanDiagnostics==='undefined'?null:goalPlanDiagnostics;
   const mapMismatch=diagnostic?.recommended_action==='sync_active_map'&&diagnostic.active_map&&diagnostic.selected_map!==diagnostic.active_map;
@@ -286,7 +286,7 @@
  };
  ui['start-nav']=async()=>{
   if(pending)return;
-  if(page!=='navigation'||navIntent!=='route'||!points.length||!canPrepareMap())throw Error('请在当前地图设置巡检点位');
+  if(page!=='motion'||navIntent!=='route'||!points.length||!canPrepareMap())throw Error('请在当前地图设置巡检点位');
   if(['#route-navigation-engine','#disconnect-policy'].some(id=>$(id)?.selectedOptions?.[0]?.disabled)){
    throw Error($('#disconnect-policy-help')?.textContent||'请调整当前路线的寻路方式或断联策略');
   }

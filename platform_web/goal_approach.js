@@ -11,14 +11,14 @@
   };
  }
  function plan(){
-  if(page!=='navigation'||navIntent!=='goal')return null;
+  if(page!=='motion'||navIntent!=='goal')return null;
   const p=S?.nav?.status==='running'?S.nav.plan:validGoalPlan()?goalPlan:null;
   return p?.goal_adjustment?.applied?p:null;
  }
  const previousPaint=paintGoalPlan;
  paintGoalPlan=function(...args){
   previousPaint.apply(this,args);const p=plan(),el=$('#goal-plan-status');
-  if(el&&page==='navigation'&&navIntent==='goal'&&typeof goalPlanDiagnostics!=='undefined'&&goalPlanDiagnostics&&!validGoalPlan()){
+  if(el&&page==='motion'&&navIntent==='goal'&&typeof goalPlanDiagnostics!=='undefined'&&goalPlanDiagnostics&&!validGoalPlan()){
    const d=goalPlanDiagnostics;
    el.textContent=d.recommended_action==='sync_active_map'?(d.selected_map===d.active_map?'地图可在开始时自动同步':'目标不在当前地图上，请显示当前地图后重新选点'):
     d.recommended_action==='relocalize_and_replan'?'点击“执行导航”，系统将恢复当前位置并重新规划':

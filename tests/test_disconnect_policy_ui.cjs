@@ -3,7 +3,7 @@ function setup(gos,nos={},online=true){
  const messages={},calls=[],events={};
  const field=values=>({value:values[0],dataset:{},options:values.map(value=>({value,disabled:false}))});
  const engine=field(['gos','native']),policy=field(['stop','finish','return','finish_return']);
- const context=vm.createContext({page:'navigation',navIntent:'goal',points:[],S:{server_instance:'a',connection_generation:1,mode:'live',online},
+ const context=vm.createContext({page:'motion',navIntent:'goal',points:[],S:{server_instance:'a',connection_generation:1,mode:'live',online},
   $:id=>({'#route-navigation-engine':engine,'#disconnect-policy':policy})[id],taskCollectorOptions:()=>[],
   document:{addEventListener:(name,fn)=>events[name]=fn},
   text:(id,value)=>messages[id]=value,navigationPresentation:()=>null,render(){},update(){},

@@ -3,7 +3,7 @@ function setup(){
  const nodes=new Map();function node(tag){return {tag,attrs:{},children:[],textContent:'',setAttribute(k,v){this.attrs[k]=v;},append(...xs){this.children.push(...xs);for(const x of xs)if(x.id)nodes.set('#'+x.id,x);},remove(){nodes.delete('#'+this.id);}};}
  const svg=node('svg'),label=node('p');nodes.set('#nav-map',svg);nodes.set('#goal-plan-status',label);
  const p={goal:{x:1.25,y:2.25,yaw:0},goal_adjustment:{applied:true,requested:{x:1,y:2},distance_m:.354}};
- const context=vm.createContext({page:'navigation',navIntent:'goal',S:{nav:{status:'idle'}},goalPlan:p,valid:true,
+ const context=vm.createContext({page:'motion',navIntent:'goal',S:{nav:{status:'idle'}},goalPlan:p,valid:true,
   selectedMap:()=>({origin:[0,0,0],resolution:.1,height:80}),$:(id)=>nodes.get(id),
   paintGoalPlan(){label.textContent='参考路径';},drawMap(){},document:{createElementNS(ns,tag){return node(tag);}}});
  context.validGoalPlan=()=>context.valid;

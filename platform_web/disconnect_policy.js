@@ -3,7 +3,7 @@
  let capabilities=null,capabilityKey='',loading=false,checked=0;
  const connection=()=>[S?.server_instance,S?.connection_generation,S?.mode,S?.ip,S?.online].join('|');
  function paint(){
-  if(page!=='navigation')return;
+  if(page!=='motion')return;
   const current=capabilityKey===connection()?capabilities:null,gos=current?.gos;
   const engineChoice=$('#route-navigation-engine'),policyChoice=$('#disconnect-policy');
   const previousEngine=engineChoice?.value,previousPolicy=policyChoice?.value;
@@ -60,7 +60,7 @@
   }
  }
  async function refresh(){
-  if(page!=='navigation'||S?.mode!=='live'||S?.online===false)return;
+  if(page!=='motion'||S?.mode!=='live'||S?.online===false)return;
   const current=connection();if(current!==capabilityKey){capabilities=null;checked=0;}
   if(loading||Date.now()-checked<30000)return;
   loading=true;capabilityKey=current;
@@ -69,7 +69,7 @@
   finally{loading=false;checked=Date.now();paint();}
  }
  document.addEventListener('change',event=>{
-  if(page!=='navigation')return;
+  if(page!=='motion')return;
   if(event.target.id==='route-navigation-engine'){
    const policy=$('#disconnect-policy');
    if(policy){
