@@ -29,7 +29,7 @@ let goalPlan=null,goalPlanKey='',goalPlanBusy=false,goalPlanError='',goalPlanGen
 let goalPlanDiagnostics=null;
 let goalPlanRequest=null,goalReplanning=false;
 function goalNavigationEngine(){return S.mode!=='demo'&&$('#route-navigation-engine')?.value==='gos'?'gos':'native';}
-function goalKey(){if(page!=='navigation'||navIntent!=='goal'||points.length!==1)return '';return [mapId,points[0].x,points[0].y,$('#goal-yaw-mode')?.value,$('#goal-yaw')?.value,goalNavigationEngine()].join('|');}
+function goalKey(){if(page!=='motion'||navIntent!=='goal'||points.length!==1)return '';return [mapId,points[0].x,points[0].y,$('#goal-yaw-mode')?.value,$('#goal-yaw')?.value,goalNavigationEngine()].join('|');}
 function validGoalPlan(){return !!(goalKey()&&goalPlan&&goalKey()===goalPlanKey&&performance.now()-goalPlan.received<55000);}
 function invalidateGoalPlan(){
  goalPlanGeneration++;goalPlan=null;goalPlanKey='';goalPlanError='';goalPlanDiagnostics=null;$('#goal-plan-preview')?.remove();$('#goal-recovery-preview')?.remove();
@@ -37,7 +37,7 @@ function invalidateGoalPlan(){
  if(request){clearTimeout(request.timer);request.controller.abort();}
 }
 const plannedRenderPoints=renderPoints;renderPoints=function(){invalidateGoalPlan();plannedRenderPoints();paintGoalPlan();};
-const plannedRender=render;render=function(){if(page!=='navigation'||navIntent!=='goal')invalidateGoalPlan();plannedRender();};
+const plannedRender=render;render=function(){if(page!=='motion'||navIntent!=='goal')invalidateGoalPlan();plannedRender();};
 async function refreshGoalPlan(){
  const key=goalKey();if(!key||goalPlanBusy||goalSubmitting)return;goalPlanBusy=true;goalPlanError='';goalPlanDiagnostics=null;goalPlan=null;goalPlanKey=key;const generation=++goalPlanGeneration;paintGoalPlan();drawMap();
  const request={controller:new AbortController(),timedOut:false};goalPlanRequest=request;
@@ -78,7 +78,7 @@ function paintGoalDiagnostics(){
  if(button){button.disabled=goalPlanBusy||goalSubmitting||goalReplanning||['running','cancelling'].includes(S.nav?.status);button.title='';if(view.action==='relocalize_and_replan'&&S.mode==='live'&&S.navigation_preparation?.verify_current_localization!==true){button.disabled=true;button.title='请加载支持静态结构识别的新版平台后刷新';}}
 }
 function paintGoalPlan(){
- if(page!=='navigation'||navIntent!=='goal')return;const key=goalKey();
+ if(page!=='motion'||navIntent!=='goal')return;const key=goalKey();
  const valid=validGoalPlan(),ready=navigationMapReady(),active=['running','cancelling'].includes(S.nav.status);
  const reason=!ready?'请先同步当前活动地图':goalSubmitting?'正在提交导航，请稍候':goalReplanning?'正在重新规划，请稍候':active?'当前导航尚未结束':!key?'请先选定目标':goalPlanBusy?'正在规划，请稍候':!valid?goalPlanError||'请等待有效路线或重新规划':'';
  const b=$('[data-ui="go-goal"]');if(b){const disabled=!!reason;if(b.disabled!==disabled)b.disabled=disabled;b.title=reason||'前往所选目标';}
@@ -110,7 +110,7 @@ ui['go-goal']=async()=>{
  goalSubmitting=true;paintGoalPlan();
  try{const r=await api('/api/nav/goal',{map_id:mapId,plan_id:goalPlan.plan_id,engine:goalNavigationEngine(),disconnect_policy:'stop'});await fetchState();toast(r.message);}finally{goalSubmitting=false;paintGoalPlan();}
 };
-const plannedDraw=drawMap;drawMap=function(){plannedDraw();$('#goal-plan-preview')?.remove();$('#goal-recovery-preview')?.remove();if(page!=='navigation'||navIntent!=='goal')return;const m=selectedMap(),svg=$('#nav-map');if(!m||!svg)return;
+const plannedDraw=drawMap;drawMap=function(){plannedDraw();$('#goal-plan-preview')?.remove();$('#goal-recovery-preview')?.remove();if(page!=='motion'||navIntent!=='goal')return;const m=selectedMap(),svg=$('#nav-map');if(!m||!svg)return;
  const p=(S?.nav?.engine==='platform'||S?.nav?.executor==='gos')&&S.nav.status==='running'?S.nav.plan:goalKey()&&goalKey()===goalPlanKey?goalPlan:null;if(!p?.path?.length)return;
  const line=document.createElementNS('http://www.w3.org/2000/svg','polyline');line.id='goal-plan-preview';line.setAttribute('points',p.path.map(v=>[(v.x-m.origin[0])/m.resolution,m.height-(v.y-m.origin[1])/m.resolution].join(',')).join(' '));line.setAttribute('fill','none');line.setAttribute('stroke','#2d9675');line.setAttribute('stroke-width','3');line.setAttribute('stroke-linejoin','round');line.setAttribute('pointer-events','none');svg.append(line);
  if(p.recovery?.required&&p.recovery.prefix?.length){const prefix=document.createElementNS('http://www.w3.org/2000/svg','polyline');prefix.id='goal-recovery-preview';prefix.setAttribute('points',p.recovery.prefix.map(v=>[(v.x-m.origin[0])/m.resolution,m.height-(v.y-m.origin[1])/m.resolution].join(',')).join(' '));prefix.setAttribute('fill','none');prefix.setAttribute('stroke','#c78b26');prefix.setAttribute('stroke-width','4');prefix.setAttribute('stroke-dasharray','5 3');prefix.setAttribute('pointer-events','none');svg.append(prefix);}

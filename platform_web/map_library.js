@@ -44,7 +44,7 @@ function reconcileMapSelection(deletedName=null){
  const active=S.maps.find(m=>m.robot_map_name===mapLibrary.active&&m.verified_for_robot&&(S.mode==='demo'||m.robot_ip===S.ip));
  mapId=active?.id||null;if(typeof points!=='undefined')points=[];if(typeof routeId!=='undefined')routeId=null;
  if(typeof invalidateGoalPlan==='function')invalidateGoalPlan();
- if(typeof render==='function'&&['navigation','maps'].includes(page))render();
+ if(typeof render==='function'&&['motion','maps'].includes(page))render();
 }
 const trashRestorable=m=>m.recoverable!==false&&!['purging','purge_failed','purged'].includes(m.state);
 const trashPurgeable=m=>['purging','purge_failed'].includes(m.state)?m.purge_retryable===true:m.state!=='purged';

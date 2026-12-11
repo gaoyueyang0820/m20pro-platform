@@ -12,7 +12,7 @@ function fixture(){
  nodes.set('#goal-yaw-mode',{value:'auto'});nodes.set('#goal-yaw',{value:'0'});nodes.set('#goal-yaw-field',element());
  const map={id:'m1',robot_ip:'fixture',robot_map_name:'room',verified_for_robot:true,origin:[0,0],resolution:.1,height:100};
  let now=1000;
- const c=vm.createContext({console,page:'navigation',navIntent:'goal',points:[{x:2,y:3}],mapId:'m1',S:{mode:'live',ip:'fixture',nav:{status:'idle'}},mapLibrary:{active:'room'},
+ const c=vm.createContext({console,page:'motion',navIntent:'goal',points:[{x:2,y:3}],mapId:'m1',S:{mode:'live',ip:'fixture',nav:{status:'idle'}},mapLibrary:{active:'room'},
   performance:{now:()=>now},ui:{},selectedMap:()=>map,mapFlowStatus:()=>'',drawMap:()=>{},renderPoints:()=>c.drawMap(),
   $:s=>nodes.get(s)||lines.find(n=>'#'+n.id===s),text:(id,value)=>{if(!nodes.has('#'+id))nodes.set('#'+id,element());nodes.get('#'+id).textContent=value;},
   document:{hidden:false,createElement:element,createElementNS:element,addEventListener:(event,fn)=>{(listeners[event]||=[]).push(fn);}},
