@@ -6,14 +6,7 @@ function driveConsolePanels(){
  const layout=document.createElement('div');layout.innerHTML=originalMotionPage();
  const cards=[...layout.querySelectorAll('.card')];
  const take=title=>cards.find(c=>c.querySelector('h2')?.textContent.includes(title))?.outerHTML||'';
- const control=cards.find(c=>c.querySelector('h2')?.textContent.includes('手动遥控'));
- const posture=cards.find(c=>c.querySelector('h2')?.textContent.includes('姿态与步态'));
- if(posture){
-  const quick=posture.querySelector('.card-pad>.button-row');
-  if(quick&&control){quick.classList.add('drive-quick-actions');quick.remove();control.querySelector('.joystick-wrap')?.before(quick);}
- }
  return {
-  manual:control?.outerHTML||'',
   posture:take('姿态与步态'),
   lighting:take('照明与方向'),
   power:take('电源与充电')
