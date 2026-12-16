@@ -65,3 +65,38 @@ test('API forwards abort signal and keeps cancelled read errors quiet',async()=>
  const controller=new AbortController();await c.api('/fixture',{},true,{signal:controller.signal});assert.equal(signal,controller.signal);
  c.fetch=async()=>{throw Object.assign(Error('aborted'),{name:'AbortError'});};await assert.rejects(c.api('/fixture',{},true,{signal:controller.signal}));assert.equal(toastCount,0);
 });
+test('WebGL views draw on demand, hide without losing updates and release all observers',()=>{
+ const script=fs.readFileSync('platform_web/viewer-src.js','utf8');
+ const frames=new Map(),sizes=[],listeners=new Map(),calls=[];
+ let id=0,resize,viewport,disconnected=0,animate=false;
+ const target={
+  addEventListener(name,fn){listeners.set(name,fn);},
+  removeEventListener(name,fn){assert.equal(listeners.get(name),fn);listeners.delete(name);}
+ };
+ const effects=vm.createContext({
+  document:{hidden:false,...target},
+  IntersectionObserver:class{constructor(fn){viewport=visible=>fn([{isIntersecting:visible}]);}observe(){}disconnect(){disconnected++;}},
+  ResizeObserver:class{constructor(fn){resize=fn;}observe(){}disconnect(){disconnected++;}},
+  requestAnimationFrame(fn){frames.set(++id,fn);return id;},
+  cancelAnimationFrame(n){frames.delete(n);}
+ });
+ vm.runInContext(script.slice(script.indexOf('function viewFrames('),script.indexOf('window.createRobotViewer =')),effects);
+ const element={clientWidth:900,clientHeight:450};
+ const camera={updateProjectionMatrix(){}};
+ const control={...target,update(){}};
+ const scheduler=effects.viewFrames(element,{domElement:target,setSize:(...size)=>sizes.push(size)},camera,control,t=>{calls.push(t);return animate;});
+ function tick(n){assert.equal(frames.size,1);const [i,fn]=[...frames][0];frames.delete(i);fn(n);}
+ scheduler.request();resize();assert.equal(frames.size,0);
+ viewport(true);scheduler.request();resize();listeners.get('change')();tick(1);
+ assert.deepEqual(sizes,[[900,450]]);assert.equal(camera.aspect,2);assert.equal(frames.size,0);
+ listeners.get('change')();animate=true;tick(2);animate=false;tick(3);
+ scheduler.request();viewport(false);tick(4);
+ element.clientWidth=320;resize();scheduler.request();assert.equal(frames.size,0);
+ viewport(true);tick(5);assert.deepEqual(sizes,[[900,450],[320,450]]);
+ effects.document.hidden=true;listeners.get('visibilitychange')();scheduler.request();assert.equal(frames.size,0);
+ effects.document.hidden=false;listeners.get('visibilitychange')();tick(6);
+ listeners.get('webglcontextrestored')();tick(7);
+ assert.deepEqual(calls,[1,2,3,5,6,7]);
+ scheduler.request();scheduler.dispose();viewport(true);resize();scheduler.request();
+ assert.equal(frames.size,0);assert.equal(listeners.size,0);assert.equal(disconnected,2);
+});

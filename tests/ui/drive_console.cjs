@@ -149,6 +149,19 @@ module.exports=async function checkDriveConsole(browser,port){
     return document.documentElement.scrollWidth<=innerWidth&&r.right<=b.closest('section').getBoundingClientRect().right&&
       document.elementFromPoint(r.right-2,r.top+r.height/2)===b;
    }),'map controls must be reachable at '+width+'px');
+   const background=ui('cloud-background');
+   await background.scrollIntoViewIfNeeded();
+   await background.click();
+   assert.equal(await background.innerText(),'深色背景');
+   assert.ok(await p.locator('.cloud-stage').evaluate(stage=>{
+    const overlay=stage.querySelector('.cloud-overlay'),a=overlay.getBoundingClientRect();
+    const b=stage.querySelector('.cloud-toolbox').getBoundingClientRect();
+    return stage.querySelector('#cloud-view').dataset.light==='true'&&
+      getComputedStyle(overlay).color==='rgb(19, 59, 67)'&&
+      (a.right<=b.left||a.top>=b.bottom)&&b.right<=innerWidth;
+   }),'point-cloud text and controls must stay separate at '+width+'px');
+   await background.click();
+   assert.equal(await background.innerText(),'浅色背景');
   }
   assert.deepEqual(errors,[]);
  }finally{await context.close();}
