@@ -47,13 +47,13 @@
 | 27 | 训练线程和进程创建失败释放执行槽，记录终态。中断重开只恢复记录 | [训练生命周期](../tests/test_training_runtime.py) |
 | 28 | 窄屏地图管理改单列，地图工具与选点区分开，模块标签在小屏完整呈现，修复表单标签和过小文字 | [实际 DOM](../tests/ui/drive_console.cjs) |
 | 29 | 严格回放识别两种旧格式，分别处理证据缺失、损坏与哈希变化。便携检查包含视频参数与新增回归 | [证据适配](../tests/test_offline_evidence.py)、[验证层级](verification.md) |
-| 30 | 同步交付 [Wi-Fi 状态模块](../m20/drive_network.py)、[就绪检查](../platform_web/readiness.js)、[概览提示](../platform_web/next_step.js) 及本批新增模块与测试 | [打包入口](../tools/build_delivery.py)、[UI 加载顺序](../platform_web/index.html) |
+| 30 | 同步交付 [Wi-Fi 状态模块](../m20/drive_network.py)、[就绪检查](../platform_web/readiness.js)、[概览提示](../platform_web/next_step.js) 及本批新增模块与测试。源码包保留 4 个 macOS 启动器的执行权限，按清单收录配置、模型和媒体样本 | [打包入口](../tools/build_delivery.py)、[交付测试](../tests/test_delivery_boundary.py)、[UI 加载顺序](../platform_web/index.html) |
 
 ## 验证口径
 
-- macOS arm64 平台环境使用 Python 3.9.6、NumPy 1.26.4、OpenCV 4.11.0 和 Node 22。便携组在临时目录重建原生感知库，运行 988 个 Python 方法和 211 个 Node 用例。另用 Python 3.12.14、NumPy 2.2.6、OpenCV 4.11.0.86 的独立环境完整复跑同一组，两次都通过。
-- 严格组通过系统禁网沙箱核验 7 份来源，执行 389 个 Python 方法、80 个 JS 用例与 6 项回放检查。未写入新基线。便携与严格用例有重叠。
-- 补测覆盖公开样图、合成视频、工作区生命周期和回环服务。11 个 HTTP / UDP 测试仅允许本机地址，测试进程将 UDP 临时绑定收窄到回环。全部 Python 方法按 ID 去重后，1,196 项通过，2 个 Windows OpenSSH 专用方法在 Mac 跳过。
+- macOS arm64 平台环境使用 Python 3.9.6、NumPy 1.26.4、OpenCV 4.11.0 和 Node 22。便携组在临时目录重建原生感知库，运行 989 个 Python 方法和 211 个 Node 用例。另用 Python 3.12.14、NumPy 2.2.6、OpenCV 4.11.0.86 的独立环境完整复跑同一组，两次都通过。
+- 严格组通过系统禁网沙箱核验 7 份来源，执行 390 个 Python 方法、80 个 JS 用例与 6 项回放检查。未写入新基线。便携与严格用例有重叠。
+- 补测覆盖公开样图、合成视频、工作区生命周期和回环服务。11 个 HTTP / UDP 测试仅允许本机地址，测试进程将 UDP 临时绑定收窄到回环。全部 Python 方法按 ID 去重后，1,197 项通过，2 个 Windows OpenSSH 专用方法在 Mac 跳过。
 - Chromium 在 12 个页面和 6 种窗口尺寸上检查布局，另有 19 组拦截请求与合成状态场景。独立演示后端另测实际保存、执行、暂停、恢复、结束和刷新，确认两个航点、终点 90° 和一条历史。
 - 全局规划复核 5 张合成图和 1 张本地录制栅格，路径均通过机身采样。局部运动学的转弯、门洞、绕墙、新障碍和倒退五种场景均到达，未检测到碰撞。连续探索模拟覆盖率为 98.11%。这些实验不替代原厂规划、复杂地面或实机制动测试。
 
