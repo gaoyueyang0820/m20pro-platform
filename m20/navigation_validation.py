@@ -38,7 +38,8 @@ def validate_map_identity(selected,library):
     rows=library.get('maps')
     item=next((row for row in rows if isinstance(row,dict) and row.get('name')==active),None) if isinstance(rows,list) else None
     grids=item.get('grids') if item else None
-    if type(grid) is not int or not isinstance(grids,list) or grid not in grids:
+    if (type(grid) is not int or not 0<=grid<=999 or not isinstance(grids,list)
+            or not any(type(value) is int and value==grid for value in grids)):
         details.update(reason_code='active_grid_unverified',available_grids=grids if isinstance(grids,list) else [])
         raise NavigationEvidenceError('当前活动地图的导航栅格尚未核对；请同步活动地图后再规划',**details)
     return dict(map_name=active,grid_id=grid)

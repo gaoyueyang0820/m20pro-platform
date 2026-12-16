@@ -109,6 +109,10 @@ def _execute(req,maps,data):
         if 'expected_active' in req and req['expected_active']!=previous:raise ValueError('活动地图已变化，未继续切换')
         meta=p/'.m20-project.json';raw=meta.read_bytes() if meta.is_file() else b''
         if req.get('expected_project_sha256') and hashlib.sha256(raw).hexdigest()!=req['expected_project_sha256']:raise ValueError('地图版本已变化，未继续切换')
+        from m20.map_grid import read_navigation_grid
+        grid,_=read_navigation_grid(p,req.get('grid_id',0))
+        if req.get('expected_grid_fingerprint',grid['fingerprint'])!=grid['fingerprint']:
+            raise ValueError('地图栅格版本已变化，未继续切换')
         began=time.monotonic_ns()//1000
         output=run(['drmap','apply',str(p)])
         if not localization_started_since(began):

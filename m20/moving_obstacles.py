@@ -61,8 +61,9 @@ class MovingObstacles:
         remaining = set(cells)
         if len(remaining) > 4096:
             return [], set()
-        boxes = scan.get('obstacle_bounds')
-        bounds = dict(zip(cells, boxes)) if isinstance(boxes, list) and len(boxes) == len(cells) else {}
+        from m20.obstacle_geometry import precise_bounds
+        boxes = precise_bounds(scan)
+        bounds = dict(zip(cells, boxes)) if boxes is not None else {}
         groups, structures = [], set()
         while remaining:
             seed = remaining.pop()
@@ -81,9 +82,7 @@ class MovingObstacles:
             centers = []
             for cell in component:
                 box = bounds.get(cell)
-                if isinstance(box, (list, tuple)) and len(box) == 4 and all(
-                    isinstance(value, (int, float)) and math.isfinite(value) for value in box
-                ):
+                if box is not None:
                     centers.append(((box[0]+box[2])*.5, (box[1]+box[3])*.5))
                 else:
                     centers.append(tuple(value*self.resolution for value in cell))

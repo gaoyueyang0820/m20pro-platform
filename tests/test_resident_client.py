@@ -26,7 +26,7 @@ class ResidentClientTests(unittest.TestCase):
         self.c=ResidentNavigationClient(self.app);self.c.tick=Mock()
         self.nav=dict(status='running',disconnect_policy='finish',options=dict(NavMode=1,Gait=0x3002,Speed=1,ObsMode=0,Manner=0),route=dict(map_id='map',points=[dict(x=.15,y=.15,yaw=0,type=1)]))
         self.c.prepared(self.nav);self.app.nav=self.nav;self.c.wake=Mock()
-    def grid(self):return dict(robot_map_name='synthetic',pgm=base64.b64encode(self.raw).decode(),resolution=.1,origin=[0.,0.,0.],yaml_sha256='b'*64)
+    def grid(self):return dict(robot_map_name='synthetic',grid_id=0,active=True,pgm=base64.b64encode(self.raw).decode(),resolution=.1,origin=[0.,0.,0.],yaml_sha256='b'*64)
     def test_only_complete_route_is_uploaded_after_capability_and_hash_checks(self):
         calls=[]
         def rpc(path,body=None):

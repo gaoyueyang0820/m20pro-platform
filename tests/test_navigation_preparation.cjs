@@ -17,7 +17,7 @@ function fixture(){
   ui:{},$:s=>nodes.get(s),text:(id,value)=>{if(nodes.has('#'+id))nodes.get('#'+id).textContent=value;},
   goalKey:()=>[ctx.mapId,ctx.points[0]?.x,ctx.points[0]?.y,ctx.pointNavigationEngine].join('|'),navigationMapReady:()=>true,
   goalNavigationEngine:()=>nodes.get('#route-navigation-engine')?.value||'native',
-  routeOptions:()=>({nav_mode:1,speed:1}),invalidateGoalPlan:()=>{ctx.goalPlan=null;ctx.goalPlanKey='';},
+  routeOptions:()=>({nav_mode:1,speed:1}),routePayload:()=>structuredClone({map_id:ctx.mapId,points:ctx.points,options:ctx.routeOptions()}),invalidateGoalPlan:()=>{ctx.goalPlan=null;ctx.goalPlanKey='';},
   paintGoalPlan:()=>{nodes.get('[data-ui="go-goal"]').disabled=!ctx.goalPlan||!ctx.navigationMapReady();},drawMap(){},update(){},render(){},toast(){},fetchState:async()=>{},runRoute(){},
   window:{addEventListener:(event,fn)=>{(events[event]||=[]).push(fn);}},
   document:{hidden:false,createElement:()=>element(''),querySelectorAll:()=>[routeButton,nodes.get('[data-ui="start-nav"]'),nodes.get('[data-ui="goal-replan"]')],addEventListener:(event,fn)=>{(events[event]||=[]).push(fn);}}
@@ -281,8 +281,33 @@ test('automatic localization recovery cannot late-start after cancellation',asyn
 test('ordinary patrol prepares its first goal and executes on the native planner',async()=>{
  const f=fixture();f.ctx.S.pose.Location=0;f.ctx.S.routes[0].points=[{x:2,y:1,yaw:1,type:0},{x:3,y:2,yaw:2,type:1}];
  await f.ctx.runRoute('route');const plan=f.calls.find(r=>r.path==='/api/nav/plan'),start=f.calls.find(r=>r.path==='/api/nav/start');
- assert.equal(plan.data.engine,'native');assert.equal(plan.data.yaw,null);
+ assert.equal(plan.data.engine,'native');assert.equal(plan.data.yaw,1);
  assert.equal(start.data.engine,'native');assert.equal(start.data.plan_id,undefined);
+});
+test('a changed readiness result after planning blocks the final dispatch',async()=>{
+ const f=fixture();f.ctx.S.pose.Location=0;
+ f.ctx.deviceRequirement=()=>f.ctx.S.estopped?{title:'软急停已锁定'}:null;
+ f.setResponder((path,data,options,previous)=>{
+  if(path==='/api/nav/plan')f.ctx.S.estopped=true;
+  return previous(path);
+ });
+ await assert.rejects(f.ctx.ui['go-goal'](),/软急停/);
+ assert.equal(started(f),false);
+});
+test('NOS resident_stop requires an explicit service capability and never falls back to desktop stop',async()=>{
+ for(const supported of [false,true]){
+  const f=fixture();f.ctx.S.pose.Location=0;
+  const route=f.ctx.S.routes[0];
+  route.options={engine:'native',explicit_execution:true,nav_mode:1,disconnect_policy:'resident_stop'};
+  if(supported)f.setResponder((path,data,options,previous)=>path==='/api/nav/resident/capabilities'?{available:true,policies:['resident_stop']}:previous(path));
+  if(supported){
+   await f.ctx.runRoute(route.id);
+   assert.equal(f.calls.at(-1).data.disconnect_policy,'resident_stop');
+  }else{
+   await assert.rejects(f.ctx.runRoute(route.id),/不支持/);
+   assert.equal(started(f),false);
+  }
+ }
 });
 test('legacy patrol uses native navigation and bypasses preview for a charging waypoint',async()=>{
  for(const docking of [false,true]){

@@ -31,17 +31,20 @@ GROUPS={
                   'test_recovery_issuance','test_precise_clearance.PreciseClearanceTests',
                   'test_control_clock','test_terrain_profiles','test_pose_monitor','test_greeting','test_greeting_cli'],
     'navigation':['test_navigation_planner','test_navigation_planning_v3','test_live_surface_localization',
-                  'test_localization_recovery','test_navigation_intents','test_goal_approach','test_goal_approach_review','test_body_projection_start','test_navigation_speckles','test_navigation_motion_alignment','test_planning_snapshot'],
-    'sensing':['test_sensor_cache','test_sensor_reader','test_latest_observation','test_ground_recovery','test_sensing_equivalence','test_manual_turn_scan_frames','test_live_surface_precision'],
-    'maps':['test_map_change_policy','test_map_fusion','test_map_update_v3','test_map_catalog','test_map_catalog_review',
+                  'test_localization_recovery','test_navigation_intents','test_goal_approach','test_goal_approach_review','test_body_projection_start','test_navigation_speckles','test_navigation_motion_alignment','test_planning_snapshot','test_waypoint_evidence'],
+    'sensing':['test_sensor_cache','test_sensor_reader','test_latest_observation','test_ground_recovery','test_sensing_equivalence','test_manual_turn_scan_frames','test_live_surface_precision',
+               'test_obstacle_geometry','test_camera_frame_sync','test_ffmpeg_capture.CaptureContractTests',
+               'test_camera_retry','test_cameras.CameraTests','test_cameras.LatestFrameTests'],
+    'maps':['test_fusion_retry','test_map_grid_safety','test_map_change_policy','test_map_fusion','test_map_update_v3','test_map_catalog','test_map_catalog_review',
             'test_workflows.HubTests.test_navigation_sync_reuses_exact_grid_across_robot_addresses',
             'test_map_learning.MapLearningTests.test_recorder_quality_and_duplicate_stamp_checks',
             'test_mapping_save_outcomes.SyntheticSavedObservationTests'],
-    'lifecycle':['test_mapping_request_identity','test_operations_lifecycle','test_delivery_boundary','test_navigation_preview_identity','test_greeting_runtime','test_shared_listener.SharedStartupTests','test_map_management_hub','test_map_management_review','test_connection_recovery','test_sdk_setup_review',
-                 'test_navigation_lifecycle.NavigationLifecycleTests.test_native_route_keeps_running_without_desktop_location_and_advances_on_arrival',
-                 'test_navigation_lifecycle.NavigationLifecycleTests.test_new_idle_report_and_stationary_feedback_reconcile_a_lost_stop_ack',
-                 'test_navigation_lifecycle.NavigationLifecycleTests.test_stop_can_be_retried_after_receipt_timeout',
-                 'test_navigation_lifecycle.NavigationLifecycleTests.test_original_route_waits_for_station_count_before_next_goal',
+    'lifecycle':['test_review_execution','test_collection_index','test_offline_evidence',
+                 'test_training_runtime','test_joint_bridge_runtime','test_vision_freshness',
+                 'test_follow_runtime','test_navigation_intent_runtime','test_start_recovery_runtime','test_start_pose_recovery',
+                 'test_workflows.HubTests.test_sdk_velocity_watchdog_sends_zero_without_browser',
+                 'test_platform.PlatformTests','test_navigation_lifecycle',
+                 'test_mapping_request_identity','test_operations_lifecycle','test_delivery_boundary','test_navigation_preview_identity','test_greeting_runtime','test_shared_listener.SharedStartupTests','test_map_management_hub','test_map_management_review','test_connection_recovery','test_sdk_setup_review',
                  'test_autonomy','test_point_navigation_runtime','test_point_navigation_recovery','test_platform_route_dispatch','test_map_activation_localization','test_gos_patrol','test_gos_exploration','test_onboard_exploration',
                  'test_autonomy_observation_runtime.AutonomyObservationRuntimeTests.test_ground_occlusion_survives_long_wait_and_resumes_same_task',
                  'test_autonomy_observation_runtime.AutonomyObservationRuntimeTests.test_sparse_valid_surface_recovers_without_a_passive_wait_becoming_actuator_failure'],
@@ -51,6 +54,8 @@ GROUPS={
 }
 POSIX_GROUPS={'maps','lifecycle','native'}
 EXCLUDE_TESTS={
+    'test_navigation_lifecycle.NavigationLifecycleTests.test_real_zero_progress_trace_waits_then_cancels_once':
+        'Recorded motion trace; covered with verified provenance by the strict offline suite.',
     'test_portable_pr_review.PortableReviewTests.test_windows_proxy_executes_absolute_helper_and_preserves_arguments':
         'Executes installed OpenSSH and a synthetic helper; covered separately by the Windows MSVC/SSH job.',
     'test_portable_pr_review.PortableReviewTests.test_windows_openssh_path_option_round_trip_without_network':

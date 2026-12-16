@@ -8,9 +8,28 @@
 
 耗时操作返回 `{ok:true,job_id}`，使用 `GET /api/operations?id=<job_id>` 查询。`jobs` 为单个任务，含 status、progress、message、result、error。传输/解析进度与厂商建图业务进度分开。
 
-v2.3：`/api/platform` 增加 `cameras`（解码可用性、每路 fresh/age/frames/size/error/viewers）。普通 `/video/front|rear` 共享解码连接；无首帧时在发送视频头前返回 503。`/api/maps/build/status` 增加 phase、in_progress、message、result_maps，启动命令结束不等于采集结束。地图 apply 返回同步后的 map 与 navigation_ready；sync 复用同一地图缓存编号。
+## 当前客户端约定
 
-`/api/route/save` 接收 `options:{nav_mode,speed,gait,manner,pause_at_point}` 并持久化；`/api/nav/start` 未明确传入时沿用已保存选项。最后点完成或任务点暂停时先发送取消导航请求，使用原 cancelling 状态等待匹配回包，通过 after_cancel/stop_reason 区分收尾完成与到点暂停。`completed` 只在收尾请求确认后记录。暂停时 index 指向继续后要执行的点。
+### 状态与控制
+
+- `GET /api/platform` 返回 `server_instance`、`connection_generation`、`sdk_mode`、`demo_workspace` 和 `basic_age_s`。工作区标志取决于启动选项，当前连接看 `mode`。基础状态在演示中为 0 秒，实机失效或不可用时为 null。客户端按请求发起时间保守计算剩余有效期，连接改变或反馈失效时停止续发，不自动恢复旧输入。
+- 普通 `POST /api/velocity` 与策略 `POST /api/sdk/policy/velocity` 支持一组共同传入的排序字段。使用当前快照的 `server_instance` 和 `connection_generation`、各页面独立生成的 `velocity_client_id`（16–96 位字母、数字、下划线或连字符）、递增的非负安全整数 `velocity_seq`。松键归零也使用新序号。各执行器按连接与客户端丢弃旧包。未提供这四项的兼容客户端仍依赖原有超时保护。
+- 关节命令的 `duration` 约束本次动作。动作到期后轮速清零，会话持续续约也不会延长轮速。停止、断联、过期或切换连接会撤销旧的抬腿起点。旧 SDK 回包不能更新新连接。普通导航和底层 SDK 授权各自独立。
+- 相机 `fresh` 表示近期有预览帧。识别应另看 `perception_ready`、`quality`、`quality_error` 和质量统计。人员画面含 `generation` 与 `source_sequence`，选择目标使用同一响应中的 `sequence`。详见[视频与识别](local-connection-and-video.md)。
+
+### 路线、回执与作业结果
+
+- `POST /api/route/save` 持久化航点与 `options`，保留更新中未提供的原配置，显式传空采集列表可以清空沿途采集。航点 `yaw` 为弧度，null 表示自动朝向，数字 0 表示指定零度。旧客户端完全省略 yaw 时兼容原默认值 0。保存和执行使用同一份草稿和半开地图边界。
+- 新路线含地图 `fingerprint`。版本核对包含栅格、坐标系、占据参数和已提供的编号映射。显示名称不参与。旧路线启动时重新核对当前图及本地栅格，不能靠同名、同地址或历史验证标记直接执行。
+- `nav.stop_executor` 记录停止责任方。原厂路径的 `cancel_acknowledged` 只表示匹配的取消成功回包。收到本次停车请求后的导航空闲和实测静止反馈才可进入确认终态。超时、拒绝或仍在运动时 `status=cancelling`，允许重试，不能将回包当作停稳。
+- `nav.station_pending` 记录原厂路线的待完成到点作业。统计失败保留 index、已完成数量与重试原因。显式调用 `POST /api/nav/resume` 复核当前位置并重试，不自动跳过。每次采样结果进入 `station_results`。
+- `waypoint_reports` 按点记录原请求、计划位置、实测位置、偏差、允许范围、状态与原因。平台及 GOS 巡检中，过渡点、普通点和带作业点使用不同容差。过渡点保持 type=0，不触发普通到点暂停，显式采集仍须停车。详见[巡检说明](gos-patrol.md)。
+- `GET /api/tasks/collections?limit=50&offset=0` 返回 `rows`、`next_offset` 和索引状态。每条摘要有 run_id、来源、状态和可下载标志，limit 为 1–100。用 `GET /api/tasks/collection?run_id=…&offset=0` 读取实际记录。历史索引独立于最近任务列表，远端下载须匹配执行设备。任务不存在和合法空记录含义不同。
+
+### 地图与工作区
+
+- 启用前验证目标编号、尺寸、占据阈值、坐标系和指纹。当前导航限制为 400 万像素、12 MB，分辨率 0.001–1 m。启用需 NOS 支持 `grid_activation_protocol=1`。已应用但同步未完成时返回 `applied=true`、`navigation_ready=false`、`sync_pending=true`，此时不能假设有 `map` 字段，也不清理旧图。
+- 文件上传、导入、点云和地图操作使用独立工作区。地图同步只对相同版本复用缓存编号。训练产物写到对应工作区的 training 目录，线程启动失败记录失败终态。具体启动方式见[平台 README](../README.md)。
 
 ## 状态与连接
 
@@ -29,6 +48,7 @@ v2.3：`/api/platform` 增加 `cameras`（解码可用性、每路 fresh/age/fra
 | GET | /api/platform、/api/status | 状态、真实数据来源与后台任务 |
 | GET | /api/catalog、/api/export | 错误码与诊断导出 |
 | GET | /api/connections | 脱敏的保存配置与连接状态，不返回代理令牌 |
+| GET | /api/network/signal | 当前机器狗接入 Wi‑Fi 的实测信号强度 |
 | POST | /api/connections/save | {aos_ip,aos_port,auto_connect,sensor_source,targets:{nos,gos,sdk,train}} |
 | POST | /api/connections/scan | {role}，异步扫描主机指纹 |
 | POST | /api/connections/pair | {role, replace?:true}，异步首次配对；replace 仅用于主动更换设备身份 |
@@ -40,6 +60,8 @@ v2.3：`/api/platform` 增加 `cameras`（解码可用性、每路 fresh/age/fra
 | POST | /api/connections/service | {role,action:start或stop或restart或status或logs}，异步操作 |
 
 `/api/platform` 的 `body_attitude` 来自普通运动状态回包，含以弧度计的 `roll`、`pitch` 和 `yaw`。`body_posture` 提供机身高度 `height`（米）与基础运动状态 `motion_state`，分别检查回包时效。缺少有效回包的字段为 `null`，两项均不可用时整个对象为 `null`。
+
+`/api/network/signal` 通过已配对的 AOS 连接，只读查询机器人当前关联的 Wi‑Fi 客户端接口，返回 `source: "robot_aos"`。只有 `status: "wifi"` 有 `rssi_dbm`；未关联、基础状态过期、读不到信号和演示分别返回 `disconnected`、`offline`、`unavailable` 和 `demo`，不沿用上次读数。手动驾驶页面约每 5 秒更新，并在机器人离线时清除数值。
 
 AOS 控制使用 UDP 地址与端口；NOS/GOS 是独立的 SSH/代理通道，可同时连接。SDK 是可选服务的执行端，不代表第四台物理主机。sensor_source 为 nos 或 gos，旧配置默认 nos；不会自动迁移 SDK 或修改原控制器执行位置。
 
@@ -68,8 +90,8 @@ POST /api/pose/save {name}              保存实际反馈
 POST /api/route/save {id?,name,map_id,points:[{x,y,yaw,type}]}
 POST /api/route/delete {id}
 POST /api/nav/start {id,nav_mode,speed,gait,manner}
-POST /api/nav/pause {}                  取消当前点并等待对应确认
-POST /api/nav/resume {}                 重新下发暂停点
+POST /api/nav/pause {}                  请求暂停并等待停稳反馈
+POST /api/nav/resume {}                 从当前位姿继续，或重试未完成的到点作业
 POST /api/nav/cancel {}
 POST /api/localize {PosX,PosY,PosZ,Yaw} m / rad
 POST /api/charge {charge:0|1|2}
@@ -179,7 +201,7 @@ SDK `/status` 增加 environment：ready、stage、message、workspace、input�
 | GET | /api/maps/project?name=… | 地图版本与补扫记录（root_map、revision、sessions）、extension_ready、pipeline_version；配准残差不是绝对精度 |
 | GET | /api/camera/frame?camera=front&after=-1 | 返回最新 JPEG，`X-Frame-Sequence` 为帧序号、`X-Frame-Age` 为后端接收后的帧龄；单次请求，不累积帧队列 |
 
-续建仍使用 `/api/maps/library/build {action:"stop"}` 结束采集。NOS 在原厂本轮优化完成后调用 map_fusion：起始定位与第一帧建立初值、PCL ICP 配准、质量检查、融合完整点云与栅格、原子发布新目录、切换并重启定位。`/api/maps/build/status` 在融合期间维持 saving，成功时返回 result_maps、fusion、revision。失败保留旧图和本轮扫描，不把原始新扫描误报为融合成功。重复 stop 不会重复发布版本。
+续建仍使用 `/api/maps/library/build {action:"stop"}` 结束采集。NOS 在原厂本轮优化完成后调用 map_fusion：起始定位与第一帧建立初值、PCL ICP 配准、质量检查、融合完整点云与栅格、原子发布候选目录。候选由操作者另行启用。`/api/maps/build/status` 在融合期间维持 saving，成功时返回 result_maps、fusion、revision。失败保留旧图和本轮扫描，不把原始新扫描误报为融合成功。重复 stop 不会重复发布版本。
 
 补扫不与原厂导航任务并行；本轮建图接管定位/规划服务。跨轮融合保留历史扫描及坐标变换，不等同于对全部历史位姿图再次全局求解。旧 `/api/maps/extension-plan` 仅作为重新建图计划兼容接口。
 
@@ -233,9 +255,9 @@ SDK `/status` 增加 environment：ready、stage、message、workspace、input�
 - `GET /api/people/snapshot`：下载新鲜统计画面，不保存陈旧画面冒充实时截图。
 - `POST /api/vision/check` 传 `{"kind":"counting"}` 可在未连接机器人时使用附带公开图片验证 YOLO12n。
 
-## 2026-11-01 平台单点执行器（离线已验收，实机待同步）
+## 兼容的电脑端点目标执行器
 
-`POST /api/nav/goal` 的既有 `map_id`、`plan_id` 保留，新增 `engine: "platform" | "native"`。省略时保留原 API 的 native 行为；导航页面显式传入所选执行器，默认 platform。platform 调用电脑全局规划和实时轨迹控制，通过普通模式三轴接口驱动；native 调用原厂目标接口。任务过程中不自动切换执行器。
+`POST /api/nav/goal` 的既有 `map_id`、`plan_id` 保留，新增 `engine: "platform" | "native"`。省略时保留原 API 的 native 行为；普通单点和巡检默认走 native。选择 platform 须显式传入 explicit_execution=true。platform 调用电脑全局规划和实时轨迹控制，通过普通模式三轴接口驱动；native 调用原厂目标接口。任务过程中不自动切换执行器。
 
 平台任务返回 `run_id`；`POST /api/nav/lease` 保留兼容旧客户端，后台导航不依赖浏览器续租。感知失效会停止输出，任务时限和连接切换仍生效。`/api/nav/pause`、`/api/nav/cancel`、`/api/nav/resume` 和停止按钮沿用；恢复平台任务从当前位姿重新规划。
 
@@ -245,7 +267,7 @@ SDK `/status` 增加 environment：ready、stage、message、workspace、input�
 
 ## 实时通行、起点恢复与显示定位
 
-`POST /api/nav/plan` 接受 `engine: "platform" | "native"`。平台模式用连续新鲜地面观测和定位读回来构建临时通行层；原厂模式保留原厂执行语义。执行器改变后必须重新预览，不能把平台临时通路交给原厂当作同一路径证明。
+`POST /api/nav/plan` 接受 `engine: "platform" | "native" | "gos"`。平台模式用连续新鲜地面观测和定位读回来构建临时通行层；原厂模式保留原厂执行语义。执行器改变后必须重新预览，不能把平台临时通路交给原厂当作同一路径证明。
 
 规划结果可包含 `recovery`：`required`、`mode`、`prefix`、`recovery_distance_m`、`constraints`。预览只是计算结果；平台在执行前重新核对扫描，先完成独立、有限的平移退让与实际停稳，再从实际位置接回原目标。无法安全自动执行的近墙旋转、多段变向或真实机身冲突会给出原因。
 
@@ -265,4 +287,4 @@ SDK `/status` 增加 environment：ready、stage、message、workspace、input�
 
 ## 驻机断联任务
 
-导航/路线选项增加 `disconnect_policy: stop|finish|return|finish_return`，默认stop。后三项需机器人端报告驻机执行能力；使用既有准备与停止接口。GET `/api/nav/resident/capabilities` 核对配置，快照 `resident_navigation` 反映远端任务状态。首次下发完整路线；重连仅对账，禁止自动重播启动。详见 [断联任务](disconnected-navigation.md)。
+`disconnect_policy` 支持 `stop`、`resident_stop`、`finish`、`return` 和 `finish_return`。普通原厂 `stop` 表示由电脑请求停车，完全断联时不能保证送达。GOS 的 `stop` 由 GOS 在机内执行。其余策略要求 NOS 驻机能力，启动前核对 `GET /api/nav/resident/capabilities` 返回的 policies。失联后不重放旧任务，重连按任务 ID 与设备身份核对。[断联策略和验收边界](disconnected-navigation.md)

@@ -26,6 +26,21 @@
 
 GitHub 的 Video runtime installation 工作流在 Windows/macOS/Linux 安装视频依赖并解码同一合成素材。实际 USB 相机、网络防火墙和机器人端推流需在对应机器确认。ARM/Linux 若没有匹配的二进制发行包，应使用该系统可用的 FFmpeg 6+，不能复制另一种 OS/CPU 的文件。
 
+## 预览与识别
+
+前后相机各共享一路解码。预览优先显示最新可解码画面，遇到丢包时可能短暂出现色块。跟随、人数统计和安全帽识别只接收有逐帧解码信息、未超时且与当前相机连接匹配的画面。发生解码异常后，识别会等待下一张无异常的完整关键帧。重连相机或切换人员模型会使原来的选人画面失效，跟随需要重新点选。
+
+相机状态的 `fresh` 表示预览近期有图像，`perception_ready` 表示当前图像可供识别。视频质量诊断包括以下项目。
+
+| 字段 | 含义 |
+| --- | --- |
+| `capture_backend` | 共享预览采用 `ffmpeg-preview`，独立巡检计数采用 `ffmpeg-strict`。缺少逐帧诊断时，OpenCV 回退仅用于预览 |
+| `quality` | `waiting` 等待画面，`unknown` 缺少诊断，`degraded` 等待解码恢复，`clean` 当前未检测到解码异常 |
+| `quality_faults`、`quarantined_frames`、`quality_recoveries` | 已记录的异常区段、拒绝用于识别的解码帧和恢复次数。没有解码成图像的丢包不计入帧数 |
+| `quality_error` | 当前无法识别时的处理提示 |
+
+帧龄从电脑完成该帧解码时起计算，不包含相机曝光和网络传输延迟。系统时间调整不会改变有效期。人员跟随的画面有效期为 0.65 秒，推理用时包含在内。即使未检出解码异常，也无法保证图像内容完好或识别结果正确。
+
 ## 实现依据
 
 电脑端 OpenSSH 使用 [HostKeyAlias](https://man.openbsd.org/ssh_config#HostKeyAlias) 跨 IP 保留首次配对记录；Windows 密码安装路径使用同一记录。普通用户无需配置这些参数，设备地址、账号及服务设置集中在高级管理中。

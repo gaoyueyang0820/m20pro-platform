@@ -62,6 +62,21 @@ class FollowControlTests(unittest.TestCase):
   out=f.choose(s,(.12,0),vision=vision(2),now=100.6)
   self.assertEqual(out['axes'],[0,0,0]);self.assertEqual(out['state'],'stale')
 
+ def test_generation_and_capture_deadline_survive_delayed_decision(self):
+  gate=FollowControl();v=dict(vision(),generation='one',captured_monotonic=99.5)
+  first=gate.choose(scan(),(.12,0),vision=v,now=100.)
+  self.assertTrue(first['motion_allowed'])
+  self.assertLessEqual(first['valid_until'],99.5+.65)
+  other=gate.choose(scan(stamp=2),(.12,0),vision=dict(v,generation='two'),now=100.01)
+  self.assertTrue(other['reselection_required']);self.assertFalse(other['motion_allowed'])
+  for bad in (dict(v,age=.65),dict(v,age=-1),dict(v,captured_monotonic=101.),dict(v,captured_monotonic=99.)):
+   self.assertFalse(FollowControl().choose(scan(),(.12,0),vision=bad,now=100.)['motion_allowed'])
+
+ def test_precise_bounds_cannot_move_an_obstacle_out_of_the_sweep(self):
+  s=scan(obstacles=[(2,0)],bounds=[[4.,4.,4.1,4.1]])
+  out=FollowControl().choose(s,(.12,0),vision=vision(),now=100.)
+  self.assertFalse(out['motion_allowed']);self.assertGreater(out['obstacles']['count'],0)
+
  def test_lock_loss_and_target_change_never_reacquire_another_person(self):
   f=FollowControl();f.choose(scan(),(.12,0),vision=vision(),now=100.)
   lost=f.choose(scan(stamp=2),(.12,0),vision=dict(vision(2),locked=False),now=100.1)

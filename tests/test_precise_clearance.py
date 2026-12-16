@@ -12,8 +12,16 @@ import test_platform as platform_cases
 
 
 def scene(points=((.49,.29),(.75,0.)),stamp=1.):
-    bounds=[[x-.003,y-.003,x+.003,y+.003] for x,y in points]
-    obstacles=[list(cell(x,y)) for x,y in points];blocked={tuple(p) for p in obstacles}
+    # Match supported_floor: split any 6 mm patch straddling a boundary
+    # into its own extrema per cell while preserving the full obstacle.
+    boxes={}
+    for x,y in points:
+        for u in (x-.003,x+.003):
+            for v in (y-.003,y+.003):
+                a,b=cell(u,v)
+                boxes[a,b]=[max(x-.003,(a-.5)*.2),max(y-.003,(b-.5)*.2),
+                            min(x+.003,(a+.5)*.2),min(y+.003,(b+.5)*.2)]
+    obstacles=list(map(list,boxes));bounds=list(boxes.values());blocked=set(boxes)
     measured=[list(p) for p in disk(3.)]
     return dict(pose=[0.,0.,0.],stamp=stamp,floor=[p for p in measured if tuple(p) not in blocked],
                 measured_floor=measured,obstacles=obstacles,obstacle_bounds=bounds,geometry_version=2,_speed_mps=0.,_velocity_body=[0.,0.])

@@ -199,14 +199,29 @@ ui['cloud-fit']=()=>cloudViewer?.reset();
 ui['cloud-background']=()=>{cloudViewer?.style({light:$('#cloud-view')?.dataset.light!=='true'});const el=$('#cloud-view');if(el)el.dataset.light=el.dataset.light==='true'?'false':'true';};
 
 function sdkPage(){
- return heading(btn('刷新状态','sdk-refresh','small','refresh')+btn('结束 SDK 控制','sdk-exit','danger','stop'))+operationPanel()+`<div class="sdk-steps" aria-label="SDK 操作步骤"><span><b>1</b>手柄开启 SDK 模式</span><span><b>2</b>连接服务</span><span><b>3</b>站起</span><span><b>4</b>策略行走</span><span><b>5</b>返回日常驾驶</span></div><section class="sdk-welcome card card-pad"><div><span class="eyebrow">SDK CONTROL</span><h2>SDK 控制</h2><p>先用手柄开启 SDK 模式，再连接。首次使用请安装运行环境。</p><div class="button-row">${btn('已开启 SDK，连接','sdk-connect','primary','play')}${btn('安装 SDK 环境','sdk-setup','','code')}</div></div><div id="sdk-environment" class="sdk-environment">正在检查工程</div></section><div class="sdk-console-grid">${card('SDK 控制',`<div class="card-pad"><div id="sdk-checks"></div><div class="sdk-state-actions">${btn('站起','sdk-stand','primary')}${btn('策略行走','sdk-rl','primary')}${btn('趴下','sdk-lie')}${btn('阻尼','sdk-damping')}</div><div class="sdk-motion"><div class="dpad"><button data-sdk-velocity="0,0,0.2" aria-label="SDK 左转">↶</button><button data-sdk-velocity="0.1,0,0" aria-label="SDK 前进">↑</button><button data-sdk-velocity="0,0,-0.2" aria-label="SDK 右转">↷</button><button data-sdk-velocity="0,0.1,0" aria-label="SDK 左移">←</button><button class="center" data-ui="sdk-velocity-stop">停止</button><button data-sdk-velocity="0,-0.1,0" aria-label="SDK 右移">→</button><span></span><button data-sdk-velocity="-0.1,0,0" aria-label="SDK 后退">↓</button><span></span></div><p class="help">站起后进入策略行走，再按住方向键移动；松开停止。</p></div>${kv('策略状态','—','sdk-policy-state')}${kv('控制来源','—','sdk-policy-source')}${kv('反馈','—','sdk-policy-fresh')}</div>`,'motion')}<div class="stack">${card('返回日常驾驶',`<div class="card-pad"><p>结束平台 SDK 控制，在手柄退出 SDK 后，点击下方返回。</p>${btn('手柄已退出，返回驾驶','sdk-return','','motion')}</div>`,'motion')}${card('关节与单腿',`<div class="card-pad"><p>进入关节页面可控制单腿、单关节和姿态。</p>${btn('打开关节控制','goto-joints','','joints')}<p class="help">独立关节动作需要吊架和关节校准。</p></div>`,'joints')}<details open class="card card-pad"><summary>工程配置与日志</summary><div class="button-row section-gap">${btn('SDK 日志','sdk-service-logs','small')}${btn('连接配置','goto-connections','small')}${btn('停止策略进程','sdk-policy-stop','small')}${btn('停止关节进程','sdk-direct-stop','small')}</div><div id="sdk-mode-observation"></div></details></div></div>`;
+ return heading(btn('刷新状态','sdk-refresh','small','refresh')+btn('结束 SDK 控制','sdk-exit','danger','stop'))+operationPanel()+`<div class="sdk-steps" aria-label="SDK 操作步骤"><span><b>1</b>手柄开启 SDK 模式</span><span><b>2</b>连接服务</span><span><b>3</b>站起</span><span><b>4</b>策略行走</span><span><b>5</b>返回日常驾驶</span></div><section class="sdk-welcome card card-pad"><div><span class="eyebrow">SDK CONTROL</span><h2>SDK 控制</h2><p>先用手柄开启 SDK 模式，再连接。首次使用请安装运行环境。</p><div class="button-row">${btn('已开启 SDK，连接','sdk-connect','primary','play')}${btn('安装 SDK 环境','sdk-setup','','code')}</div></div><div id="sdk-environment" class="sdk-environment">正在检查工程</div></section><div class="sdk-console-grid">${card('SDK 控制',`<div class="card-pad"><div id="sdk-checks"></div><div class="sdk-state-actions">${btn('站起','sdk-stand')}${btn('策略行走','sdk-rl')}${btn('趴下','sdk-lie')}${btn('阻尼','sdk-damping')}</div><div class="sdk-motion"><div class="dpad"><button data-sdk-velocity="0,0,0.2" aria-label="SDK 左转">↶</button><button data-sdk-velocity="0.1,0,0" aria-label="SDK 前进">↑</button><button data-sdk-velocity="0,0,-0.2" aria-label="SDK 右转">↷</button><button data-sdk-velocity="0,0.1,0" aria-label="SDK 左移">←</button><button class="center" data-ui="sdk-velocity-stop">停止</button><button data-sdk-velocity="0,-0.1,0" aria-label="SDK 右移">→</button><span></span><button data-sdk-velocity="-0.1,0,0" aria-label="SDK 后退">↓</button><span></span></div><p class="help">站起后进入策略行走，再按住方向键移动；松开停止。</p></div>${kv('策略状态','—','sdk-policy-state')}${kv('控制来源','—','sdk-policy-source')}${kv('反馈','—','sdk-policy-fresh')}</div>`,'motion')}<div class="stack">${card('返回日常驾驶',`<div class="card-pad"><p>结束平台 SDK 控制，在手柄退出 SDK 后，点击下方返回。</p>${btn('手柄已退出，返回驾驶','sdk-return','','motion')}</div>`,'motion')}${card('关节与单腿',`<div class="card-pad"><p>进入关节页面可控制单腿、单关节和姿态。</p>${btn('打开关节控制','goto-joints','','joints')}<p class="help">独立关节动作需要吊架和关节校准。</p></div>`,'joints')}<details open class="card card-pad"><summary>工程配置与日志</summary><div class="button-row section-gap">${btn('SDK 日志','sdk-service-logs','small')}${btn('连接配置','goto-connections','small')}${btn('停止策略进程','sdk-policy-stop','small')}${btn('停止关节进程','sdk-direct-stop','small')}</div><div id="sdk-mode-observation"></div></details></div></div>`;
+}
+let sdkReadId=0,sdkDeadline=0,sdkSource='';
+function sdkMotionAllowed(){
+ return page==='sdk'&&!document.hidden&&!deviceRequirement('sdk')&&sdkSource===connectionKey(S)&&performance.now()<sdkDeadline&&
+  sdkInfo?.state==='sdk'&&sdkPolicy?.fresh===true&&sdkPolicy.telemetry_fresh===true&&sdkPolicy.current_state==='rl_control';
 }
 async function loadSDK(){
+ const scope=connectionKey(S),id=++sdkReadId,started=performance.now();
+ const current=()=>id===sdkReadId&&scope===connectionKey(S)&&page==='sdk';
  try{
-  sdkInfo=await api('/api/sdk/status',undefined,true);
-  try{const response=await api('/api/sdk/policy/status',undefined,true);sdkPolicy=response.policy;paintSDK(response.error);}
-  catch(e){sdkPolicy=null;paintSDK(e.message);}
- }catch(e){text('sdk-environment','无法读取 SDK 状态：'+e.message);}
+  const info=await api('/api/sdk/status',undefined,true);
+  if(!current())return;
+  sdkInfo=info;
+  const response=await api('/api/sdk/policy/status',undefined,true);
+  if(!current())return;
+  sdkSource=scope;sdkDeadline=started+3000;
+  sdkPolicy=response.error?null:response.policy;
+  paintSDK(response.error);
+ }catch(e){
+  if(!current())return;
+  sdkPolicy=null;sdkDeadline=0;paintSDK(e.message);text('sdk-environment','无法读取 SDK 状态：'+e.message);
+ }finally{if(current()&&!sdkMotionAllowed())sdkVelocityStop();}
 }
 function paintSDK(error){
  if(!sdkInfo)return;
@@ -225,10 +240,27 @@ ui['sdk-service-logs']=async()=>{const r=await api('/api/sdk/logs');modal('SDK �
 ui['sdk-policy-stop']=async()=>{const r=await api('/api/sdk/policy/stop',{});toast(r.message||'已请求停止策略程序');await loadSDK();};
 ui['sdk-direct-stop']=async()=>{await api('/api/sdk/policy/direct-stop',{});toast('已请求停止单关节调试服务');await loadSDK();};
 for(const [key,state] of Object.entries({'sdk-stand':'stand','sdk-rl':'rl_control','sdk-lie':'lie_down','sdk-damping':'damping'}))ui[key]=async()=>{const r=await api('/api/sdk/policy/state',{state});toast(r.message||'SDK 状态请求已发送');await loadSDK();};
-let sdkMotionTimer=null,sdkVector=[0,0,0];
-function sdkVelocityStop(){if(sdkMotionTimer){clearInterval(sdkMotionTimer);sdkMotionTimer=null;api('/api/sdk/policy/velocity',{forward:0,side:0,yaw:0},true).catch(()=>{});}}
-ui['sdk-velocity-stop']=()=>{sdkVelocityStop();api('/api/sdk/policy/velocity',{forward:0,side:0,yaw:0},true).catch(()=>{});};
-function sdkVelocityStart(vector){sdkVector=vector;const send=()=>api('/api/sdk/policy/velocity',{forward:sdkVector[0],side:sdkVector[1],yaw:sdkVector[2]},true).catch(e=>{sdkVelocityStop();toast(e.message,true);});if(!sdkMotionTimer){send();sdkMotionTimer=setInterval(send,100);}}
+let sdkMotionTimer=null,sdkVector=[0,0,0],sdkMotionRun=0;
+function sdkVelocityStop(force=false){
+ if(!sdkMotionTimer&&force!==true)return;
+ keys.clear();clearInterval(sdkMotionTimer);sdkMotionTimer=null;sdkMotionRun++;
+ api('/api/sdk/policy/velocity',velocityPayload([0,0,0]),true).catch(()=>{});
+}
+ui['sdk-velocity-stop']=()=>sdkVelocityStop(true);
+function sdkVelocityStart(vector){
+ if(!sdkMotionAllowed()){sdkVelocityStop();return;}
+ sdkVector=vector;
+ if(sdkMotionTimer)return;
+ const run=++sdkMotionRun;
+ const send=()=>{
+  if(!sdkMotionAllowed()){sdkVelocityStop();return;}
+  api('/api/sdk/policy/velocity',velocityPayload(sdkVector),true).catch(e=>{
+   if(run!==sdkMotionRun)return;
+   sdkVelocityStop();toast(e.message,true);
+  });
+ };
+ sdkMotionTimer=setInterval(send,100);send();
+}
 async function serviceOperation(role,action){
  const r=await job('/api/connections/service',{role,action},roleNames[role]+' · '+action);
  if(action==='logs'||action==='status')modal(roleNames[role]+' 日志',`<pre class="pre">${esc(r.output||r.message||'无输出')}</pre>`);

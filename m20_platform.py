@@ -32,6 +32,12 @@ from m20.platform_core import ROOT, JOINTS, LEGS, NEUTRAL, ERRORS, RobotLink, St
 from m20.platform_hub import Hub
 from m20.shared_access import SharedAccess, lan_addresses, shared_listener
 from m20.camera_streams import Cameras
+from m20.drive_network import wifi_status
+from m20.collection_index import CollectionIndex
+from m20.velocity_order import VelocityOrder
+from m20 import native_feedback
+from m20.map_grid import grid_parameters, grid_cell, grid_fingerprint, grid_id, pgm_pixels
+from m20.waypoint_evidence import record_waypoint, waypoint_report, planning_tolerance, requested_yaw
 from m20.autonomy_runtime import Autonomy
 from m20.vision_models import ModelChecks, catalog as vision_catalog, default_path
 from m20.ppe_runtime import PPESources
@@ -73,37 +79,7 @@ def import_pgm(encoded):
         raw = base64.b64decode(encoded, validate=True)
     except Exception:
         raise ValueError('PGM 文件编码无效')
-    if len(raw) > 12_000_000:
-        raise ValueError('地图文件不能超过 12 MB')
-    tokens = re.finditer(rb'#[^\r\n]*|[^\s#]+', raw)
-    header = []
-    end = 0
-    for match in tokens:
-        if match.group().startswith(b'#'):
-            continue
-        header.append(match.group())
-        end = match.end()
-        if len(header) == 4:
-            break
-    if len(header) != 4 or header[0] not in [b'P5', b'P2']:
-        raise ValueError('仅支持 PGM P5/P2 栅格地图')
-    w, h, peak = [int(t) for t in header[1:]]
-    if w < 1 or h < 1 or w*h > 4_000_000 or not 1 <= peak <= 255:
-        raise ValueError('地图尺寸或灰度范围不支持（最多 400 万像素，8 位灰度）')
-    if header[0] == b'P5':
-        if end >= len(raw) or raw[end:end+1] not in b' \t\r\n':
-            raise ValueError('PGM 缺少数据分隔符')
-        offset = end + (2 if raw[end:end+2] == b'\r\n' else 1)
-        pixels = raw[offset:]
-    else:
-        values = [int(x) for x in re.findall(rb'\d+', re.sub(rb'#[^\n]*', b'', raw[end:]))]
-        if any(x < 0 or x > peak for x in values):
-            raise ValueError('PGM 灰度值无效')
-        pixels = bytes(values)
-    if len(pixels) != w*h:
-        raise ValueError('地图像素数量与宽高不匹配')
-    if peak != 255:
-        pixels = bytes(round(v / peak * 255) for v in pixels)
+    w,h,pixels=pgm_pixels(raw)
     def chunk(kind, data):
         return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind+data) & 0xffffffff)
     scan = b''.join(b'\x00' + pixels[y*w:(y+1)*w] for y in range(h))
@@ -112,7 +88,9 @@ def import_pgm(encoded):
 
 
 class Platform:
-    def __init__(self, store=None):
+    def __init__(self, store=None, *, demo_workspace=False):
+        self.demo_workspace = bool(demo_workspace)
+        self.velocity_order = VelocityOrder()
         self.lock = threading.RLock()
         self.instance_id=uuid.uuid4().hex
         self._greet_busy=False
@@ -126,10 +104,10 @@ class Platform:
         self.config = {k: os.environ.get('M20_'+k.upper()+'_URL', '') for k in ['sdk', 'train', 'nos','gos']}
         self.config.update(self.store.value.get('settings',{}))
         self.bridge_token = os.environ.get('M20_BRIDGE_TOKEN')
-        self.training = Training(demo=True)
+        self.training = Training(demo=True, output=self.store.path.parent / 'training')
         self.sdk = dict(connected=False, armed=False, backend='unavailable', joints=[])
         self.sdk_seen = 0
-        self.lease_at = 0
+        self.lease_monotonic = 0.
         self.session = None
         self.events = []
         self.previous_faults = set()
@@ -149,11 +127,14 @@ class Platform:
         self.reverse = False
         self.estopped = False
         self.leg_anchor = None
+        self.trajectory = None
         self.faults = []
         self.raw = {}
         self.history = []
         self.mapping = False
         self.cancel_request = None
+        self._native_progress = native_feedback.WaypointProgress()
+        self._native_active_record=None
         self.done = False
         self.cameras=Cameras(original.cv2,lambda:self.link.ip if self.link and not self.demo else None,original.RTSP_PORT)
         self.add_log('system', '平台已启动，当前为演示模式。运动、遥测和训练曲线为模拟数据。')
@@ -167,6 +148,7 @@ class Platform:
         from m20.navigation_intents import NavigationIntents
         self.navigation_intents=NavigationIntents()
         from m20.resident_navigation_client import ResidentNavigationClient
+        self.collection_index=CollectionIndex(self.store.path.parent,self.store.value.get('history',[]))
         self.resident_navigation=ResidentNavigationClient(self)
         self.people=PeopleCounter(self)
         self.desktop_patrol_counts=DesktopPatrolCounts(self)
@@ -180,7 +162,28 @@ class Platform:
     def proxy(self, key, path, req=None, timeout=4):
         return self.hub.proxy(key,path,req,timeout)
 
+    def robot_wifi_status(self):
+        with self.lock:
+            if self.demo:
+                return wifi_status('demo')
+            link = self.link
+            if not link or age_of(link.record(1002, 6)) >= 2:
+                return wifi_status('offline')
+        reading = self.hub.connections.aos_wifi_status(link.ip)
+        with self.lock:
+            if self.demo:
+                return wifi_status('demo')
+            if self.link is not link or age_of(link.record(1002, 6)) >= 2:
+                return wifi_status('offline')
+        return reading
+
     def connect(self, req):
+        mode=req.get('mode','demo')
+        if mode not in ('live','demo'):
+            raise ValueError('连接模式无效')
+        if mode=='live':
+            ip=str(ipaddress.IPv4Address(req.get('ip','10.21.31.103')))
+            port=integer(req.get('port',30000),1,65535)
         with self.lock:
             self.cancel_greeting('连接正在切换，问候已取消')
             self.autonomy.reset_context()
@@ -196,7 +199,7 @@ class Platform:
             connection_warnings=list(stopped.get('warnings',[]))
             if self.link and self.nav['status']=='cancelling':
                 notice=self._close_navigation_connection()
-                if notice['state']=='unconfirmed':connection_warnings.append(notice['message'])
+                if notice['state'] in ('unconfirmed','request_confirmed'):connection_warnings.append(notice['message'])
                 if notice.get('persistence_error'):connection_warnings.append(notice['persistence_error'])
             if original.PPE and original.PPE.enabled:
                 original.PPE.stop()
@@ -205,9 +208,13 @@ class Platform:
                 else:self.link.close()
                 self.link = None
             original.LINK = None
-            self.demo = req.get('mode', 'demo') == 'demo'
-            if req.get('mode', 'demo') not in ['demo', 'live']:
-                raise ValueError('连接模式无效')
+            self.demo = mode == 'demo'
+            self.velocity_order=VelocityOrder()
+            self._clear_joint_session()
+            self.positions=list(NEUTRAL)
+            self.target=list(NEUTRAL)
+            self.velocity=[0.,0.,0.]
+            self.velocity_deadline=None
             self.nav = dict(status='idle', index=0, route=None, progress=0)
             self.sdk = dict(connected=False, armed=False, backend='unavailable', joints=[])
             self.sdk_seen = 0
@@ -215,8 +222,6 @@ class Platform:
             self.responses = []
             self.hub.sdk_mode=dict(state='normal' if self.demo else 'unknown',source='demo' if self.demo else 'unavailable')
             if not self.demo:
-                ip = str(ipaddress.IPv4Address(req.get('ip', '10.21.31.103')))
-                port = integer(req.get('port', 30000), 1, 65535)
                 self.link = RobotLink(ip, port)
                 original.LINK = self.link
                 original.PPE = PPESources(self)
@@ -264,6 +269,15 @@ class Platform:
             return dict(ok=True,revoked=True,client_intent=token[2],matched=matched,
                         status=self.nav.get('status') if matched else 'revoked')
 
+    def _clear_joint_session(self):
+        self.session = None
+        self.leg_anchor = None
+        self.trajectory = None
+        self.wheels = [0.]*4
+        self.target = list(self.positions)
+        self.lease_monotonic = 0.
+        self.sdk['armed'] = False
+
     def stop(self, estop=False):
         self.cancel_greeting()
         gos_owns_axes=self.resident_navigation.gos_busy() or self.autonomy.onboard_task is not None
@@ -274,19 +288,18 @@ class Platform:
         had_joint_session = bool(self.session or self.sdk.get('armed'))
         sdk_active = had_joint_session or self.hub.sdk_mode.get('state') in ['sdk','awaiting_handset_exit'] or self.sdk.get('vendor_running')
         self.velocity = [0., 0., 0.]
-        self.wheels = [0.]*4
-        self.target = list(self.positions)
-        self.session = None
-        self.sdk['armed'] = False
+        self._clear_joint_session()
         failures = []
-        if sdk_active and not self.demo and (self.config.get('sdk') or self.hub.connections.value['targets']['sdk']['enabled']):
-            try:
-                self.proxy('sdk', '/stop', {})
-            except ValueError as exc:
-                failures.append(str(exc))
+        if estop:
+            # Local inhibition and the robot-facing stop precede any slow SDK RPC.
+            self.estopped=True
+            if self.link:
+                self.link.inhibit=True
+                self.link.set_motion('estop')
+            elif self.demo:self.basic['MotionState']=2
         if self.link:
             if not gos_owns_axes:self.link.set_velocity(0, 0, 0)
-            if self.nav.get('engine')=='platform':pass
+            if self.nav.get('engine') in ('platform','resident'):pass
             elif self.nav['status']=='running' and self.nav.get('phase') in ['validating','preparing']:
                 self.nav.update(status='cancelled',phase='stopped',execution_state='cancelled')
                 self.nav.pop('preparation',None)
@@ -301,15 +314,11 @@ class Platform:
                 if external:
                     self.nav=dict(status='idle',index=0,route=None,progress=0,value=external['items'].get('Value'),external_task=True)
                     self._cancel_navigation('operator_stop_external','cancelled')
-            if estop:
-                self.link.inhibit = True
-                self.link.set_motion('estop')
         elif self.nav['status'] == 'running':
             self.nav.update(status='cancelled',phase='stopped',execution_state='cancelled')
-        if estop:
-            self.estopped = True
-            if self.demo:
-                self.basic['MotionState'] = 2
+        if sdk_active and not self.demo and (self.config.get('sdk') or self.hub.connections.value['targets']['sdk']['enabled']):
+            try:self.proxy('sdk','/stop',{})
+            except ValueError as exc:failures.append(str(exc))
         unconfirmed=bool(self.link and self.nav['status']=='cancelling' and self.cancel_request is None)
         if unconfirmed and self.nav.get('cancel_error'):failures.append(self.nav['cancel_error'])
         return dict(ok=True, delivery='unconfirmed' if unconfirmed else 'sent' if self.link else 'simulated',
@@ -419,6 +428,8 @@ class Platform:
         self.greeting.cancel(reason)
 
     def set_velocity(self, req, autonomous=False, valid_until=None):
+        if not autonomous:
+            self.velocity_order.accept(req,instance=self.instance_id,generation=self._plan_generation)
         if self.autonomy.onboard_task is not None:
             if not any(req.get(k,0) for k in ('forward','side','yaw')):return dict(ok=True)
             self.autonomy.pause()
@@ -478,26 +489,32 @@ class Platform:
                 raise ValueError('请先停止运动、结束导航并解除软急停')
             if not req.get('rig_confirmed'):
                 raise ValueError('请确认吊架/仿真环境与底层 SDK 独占控制')
-            self.session = secrets.token_urlsafe(20)
+            if self.session or self.sdk.get('armed'):
+                raise ValueError('请先结束当前关节控制会话')
+            self._clear_joint_session()
+            session = secrets.token_urlsafe(20)
             if not self.demo:
-                result = self.proxy('sdk', '/arm', {'session': self.session, 'rig_confirmed': True, 'mode_confirmed':True},timeout=10)
+                result = self.proxy('sdk', '/arm', {'session': session, 'rig_confirmed': True, 'mode_confirmed':True},timeout=10)
                 if result.get('backend') != 'hardware' or not result.get('calibration_verified'):
                     self.session = None
                     raise ValueError('SDK 代理必须处于经校准的 hardware 模式')
                 self.sdk.update(result)
+            self.session = session
             self.sdk.update(armed=True)
-            self.lease_at = time.time()
+            self.lease_monotonic = time.monotonic()
             self.add_log('command', '已开启关节控制会话（独占、反馈校验、失联转阻尼）')
             return dict(ok=True, session=self.session)
         if operation == 'stop':
             return self.stop()
         if not self.session or req.get('session') != self.session or not self.sdk.get('armed'):
             raise ValueError('关节会话未启用或已过期，请重新开启')
-        self.lease_at = time.time()
+        if time.monotonic() - self.lease_monotonic > .6:
+            self._clear_joint_session()
+            raise ValueError('关节会话已过期，请重新开启')
         if operation == 'lease':
-            if not self.demo:
-                return self.proxy('sdk', '/lease', {'session': self.session})
-            return dict(ok=True)
+            response = dict(ok=True) if self.demo else self.proxy('sdk', '/lease', {'session': self.session})
+            self.lease_monotonic = time.monotonic()
+            return response
         positions = list(self.positions)
         for j in JOINTS:
             if j['part'] != 'Wheel':
@@ -540,11 +557,12 @@ class Platform:
             raise ValueError('未知关节操作')
         if not self.demo:
             self.proxy('sdk', '/trajectory', dict(session=self.session, positions=positions, wheels=wheels, duration=duration))
+        self.lease_monotonic = time.monotonic()
         self.leg_anchor = next_anchor
         self.target = positions
         self.wheels = wheels
         self.add_log('command', '关节动作 %s，时长 %.1fs' % (operation, duration))
-        self.trajectory = dict(start=time.time(), duration=duration, origin=list(self.positions), target=positions)
+        self.trajectory = dict(start=self.lease_monotonic, duration=duration, origin=list(self.positions), target=positions)
         return dict(ok=True, positions=positions, delivery='simulated' if self.demo else 'accepted_by_bridge')
 
     def route_save(self, req, persist=True):
@@ -557,8 +575,11 @@ class Platform:
             raise ValueError('请选择地图')
         clean = []
         for p in points:
+            if not isinstance(p,dict):
+                raise ValueError('航点格式无效')
+            yaw=p.get('yaw',0)
             clean.append(dict(x=number(p.get('x')), y=number(p.get('y')),
-                              yaw=number(p.get('yaw', 0), -math.pi, math.pi),
+                              yaw=None if yaw is None else number(yaw,-math.pi,math.pi),
                               type=integer(p.get('type', 1), 0, 3)))
             if clean[-1]['type'] not in [0, 1, 3]:
                 raise ValueError('航点类型无效')
@@ -566,16 +587,17 @@ class Platform:
             if action:
                 if clean[-1]['type']==3:raise ValueError('充电航点不可同时执行人数统计')
                 clean[-1]['station_action']=action
-            x0,y0,_ = map_['origin']
-            if not (x0 <= clean[-1]['x'] <= x0+map_['width']*map_['resolution'] and
-                    y0 <= clean[-1]['y'] <= y0+map_['height']*map_['resolution']):
-                raise ValueError('航点必须位于当前地图范围内')
+            grid_cell(map_,clean[-1]['x'],clean[-1]['y'])
         value = dict(id=req.get('id') or uuid.uuid4().hex[:10], name=name, points=clean,
                      map_id=map_['id'], updated=time.time())
+        value['fingerprint']=self.hub.map_fingerprint(map_)
+        if req.get('fingerprint') is not None and req['fingerprint']!=value['fingerprint']:
+            raise ValueError('路线所属地图版本已变化，请重新核对航点')
         previous=next((r.get('options',{}) for r in self.store.value['routes'] if r['id']==value['id']), {})
-        if 'options' in req or previous.get('collectors') or previous.get('explicit_execution'):
-            options=req.get('options',previous)
-            if not isinstance(options,dict) or not isinstance(options.get('pause_at_point',False),bool):raise ValueError('路线参数无效')
+        if 'options' in req or previous:
+            if not isinstance(req.get('options',{}),dict):raise ValueError('路线参数无效')
+            options={**previous,**req.get('options',{})}
+            if not isinstance(options.get('pause_at_point',False),bool):raise ValueError('路线参数无效')
             gait=options.get('gait','flat')
             if gait not in ['flat','stair']:raise ValueError('路线步态无效')
             value['options']=dict(nav_mode=integer(options.get('nav_mode',1),0,1),speed=integer(options.get('speed',1),0,2),
@@ -618,24 +640,22 @@ class Platform:
 
     def import_map(self, req, existing_id=None):
         w, h, png = import_pgm(req.get('pgm', ''))
-        resolution = number(req.get('resolution', .1), .001, 5)
-        origin = req.get('origin', [0,0,0])
-        if not isinstance(origin, list) or len(origin) != 3:
-            raise ValueError('地图原点需要 [x,y,yaw]')
-        origin = [number(x) for x in origin]
-        if abs(origin[2]) > .00001:
-            raise ValueError('当前栅格编辑器仅支持 origin yaw=0 的地图')
+        params=grid_parameters(req)
+        resolution,origin=params['resolution'],params['origin']
+        number_id=grid_id(req.get('grid_id',0))
+        raw=base64.b64decode(req['pgm'],validate=True)
         existing=next((m for m in self.store.value['maps'] if m['id']==existing_id),None)
         same_geometry=existing and all(existing.get(k)==v for k,v in dict(width=w,height=h,resolution=resolution,origin=origin).items())
         map_id=existing['id'] if same_geometry else uuid.uuid4().hex[:10]
         folder = self.store.path.parent / 'maps'
         folder.mkdir(parents=True, exist_ok=True)
         (folder / (map_id+'.png')).write_bytes(png)
-        (folder / (map_id+'.pgm')).write_bytes(base64.b64decode(req['pgm'],validate=True))
-        result = dict(id=map_id, name=str(req.get('name', '导入地图'))[:80], resolution=resolution,
-                      origin=origin, width=w, height=h, image='/maps/'+map_id+'.png',
-                      robot_map_name=req.get('robot_map_name', ''), verified_for_robot=False,
-                      negate=req.get('negate',0),free_thresh=req.get('free_thresh',.196),occupied_thresh=req.get('occupied_thresh',.65))
+        (folder / (map_id+'.pgm')).write_bytes(raw)
+        result = dict(id=map_id,name=str(req.get('name','导入地图'))[:80],width=w,height=h,
+                      image='/maps/'+map_id+'.png',robot_map_name=req.get('robot_map_name',''),
+                      verified_for_robot=False,grid_id=number_id,mapping_sha256=req.get('mapping_sha256'),
+                      demo=self.demo,**params)
+        result['fingerprint']=grid_fingerprint(result,raw,dimensions=(w,h))
         self.store.value['maps']=[result if m['id']==map_id else m for m in self.store.value['maps']]
         if not same_geometry:self.store.value['maps'].append(result)
         self.store.save()
@@ -691,9 +711,8 @@ class Platform:
         if not planning_demo and engine=='native':
             # The onboard planner owns reachability. A stale desktop obstacle
             # picture must not veto a goal that native navigation can reach.
-            x0,y0,_=map_['origin'];res=map_['resolution']
-            if not (x0<=x<x0+res*map_['width'] and y0<=y<y0+res*map_['height']):
-                raise ValueError('目标位于地图范围外')
+            try:grid_cell(map_,x,y)
+            except ValueError:raise ValueError('目标位于地图范围外') from None
             heading=(math.atan2(y-start[1],x-start[0]) if math.dist((x,y),start[:2])>.001 else start[2]) if yaw is None else yaw
             point=dict(x=x,y=y,yaw=heading,type=1)
             result=dict(ok=True,goal=point,requested_goal=dict(x=x,y=y),points=[point],path=[],planner='native_onboard',
@@ -721,7 +740,7 @@ class Platform:
             surface=planner.live_surface_status()
             obstacle_note=('已结合实时通行层：临时更新 %s 个旧占据格；原图不改动'%surface.get('occupied_overrides',0)) if surface.get('occupied_overrides') else (last_error or surface.get('reason','按旧图规划，行走中检查现场通路'))
         if latest_surface:start=list(latest_surface[0]['pose'])
-        try:result=planner.plan(start,[x,y],yaw,goal_tolerance=.65)
+        try:result=planner.plan(start,[x,y],yaw,goal_tolerance=req.get('_route_tolerance',.65))
         except ValueError as exc:
             if not planning_demo:verify_map()
             if engine!='platform' or planning_demo:raise
@@ -810,10 +829,27 @@ class Platform:
             return self.point_navigation.start(route,plan,intent,client_intent)
         started=self.start_route(dict(nav_mode=1,speed=1,gait='flat',pause_at_point=False,disconnect_policy=req.get('disconnect_policy','stop'),_start_generation=intent),goal=route,client_intent=client_intent)
         with self.lock:
-            if self.nav.get('route',{}).get('id')==route['id']:self.nav['plan']=result
+            if (self.nav.get('route') or {}).get('id')==route['id']:self.nav['plan']=result
         message='正在准备原厂导航' if started.get('phase')=='preparing' else '已提交目标，机器人开始寻路'
         if self.demo:message='演示任务已开始；未向机器人发送指令'
         return dict(started,goal=point,planner=result['planner'],execution='native_single_goal',demo=self.demo,message=message)
+
+    @staticmethod
+    def _resolve_route_headings(route,pose,start_index=0):
+        """Resolve only the execution copy. Saved null means approach heading."""
+        start=(pose.get('PosX'),pose.get('PosY'))
+        heading=pose.get('Yaw')
+        for p in route['points'][start_index:]:
+            if requested_yaw(p) is None:
+                x,y=number(start[0]),number(start[1])
+                dx,dy=p['x']-x,p['y']-y
+                p['yaw']=(math.atan2(dy,dx) if math.hypot(dx,dy)>.001 else
+                          math.atan2(math.sin(number(heading)),math.cos(number(heading))))
+                p['yaw_mode']='auto'
+            else:
+                p['yaw']=number(p['yaw'],-math.pi,math.pi)
+            start=(p['x'],p['y'])
+            heading=p['yaw']
 
     def _start_platform_route(self,req,client_intent=None,route=None,start_index=0):
         with self.lock:
@@ -822,8 +858,10 @@ class Platform:
             if client_intent is None:client_intent=self.navigation_intents.register(req,self.instance_id,self._plan_generation)
             route=copy.deepcopy(route or next((r for r in self.store.value['routes'] if r['id']==req.get('id')),None))
             if not route or not 0<=start_index<len(route.get('points',[])):raise ValueError('路线不存在或没有待执行点位')
+            self._resolve_route_headings(route,self.pose,start_index)
             point=route['points'][start_index]
-            query=dict(map_id=route['map_id'],x=point['x'],y=point['y'],yaw=point.get('yaw') if start_index==len(route['points'])-1 else None,engine='platform')
+            query=dict(map_id=route['map_id'],x=point['x'],y=point['y'],yaw=requested_yaw(point),
+                       engine='platform',_route_tolerance=planning_tolerance(point))
             cached=self.goal_plans.get(req.get('plan_id'))
             target=(cached or {}).get('result',{}).get('requested_goal') or (cached or {}).get('result',{}).get('goal',{})
             same_yaw=(target.get('yaw') is None and query['yaw'] is None or
@@ -837,9 +875,13 @@ class Platform:
                 and abs(math.atan2(math.sin(self.pose['Yaw']-cached['start'][2]),math.cos(self.pose['Yaw']-cached['start'][2])))<=.3
                 and hashlib.sha256(Path(cached['source']).read_bytes()).hexdigest()==cached['fingerprint'])
         plan_id=req['plan_id'] if reusable else self.plan_goal(query)['plan_id']
+        with self.lock:
+            proposed=self.goal_plans.get(plan_id,{}).get('result',{}).get('goal')
+            if not proposed or waypoint_report(start_index,point,proposed)['status']!='planned':
+                raise ValueError('首个航点未达到所需位置或朝向，请重新规划')
         return self._start_planned_goal(dict(query,plan_id=plan_id),intent,client_intent,route,start_index)
 
-    def _start_gos_route(self, req, client_intent=None, route=None, start_index=0, station_results=()):
+    def _start_gos_route(self, req, client_intent=None, route=None, start_index=0, station_results=(), waypoint_reports=()):
         with self.lock:
             if self.demo:
                 raise ValueError('GOS 寻路需要已连接的实机服务')
@@ -870,10 +912,11 @@ class Platform:
             selected = next((m for m in self.maps() if m['id'] == route['map_id']), None)
             if not selected or not selected.get('verified_for_robot') or selected.get('robot_ip') != self.link.ip:
                 raise ValueError('请先同步当前活动地图')
+            self._resolve_route_headings(route,self.pose,start_index)
             nav = dict(status='running', route=route, index=start_index, completed=start_index,
                        progress=start_index/len(route['points']), started=time.time(), pause_at_point=pause,
                        options=dict(NavMode=1, Gait=0x3002, Speed=1, ObsMode=0, Manner=0),
-                       disconnect_policy=policy, station_results=list(station_results))
+                       disconnect_policy=policy, station_results=list(station_results),waypoint_reports=copy.deepcopy(list(waypoint_reports)))
             nav.update(self.navigation_intents.nav_fields(client_intent))
             quiet_until = self.link.release_axis_stream()
             previous = self.nav
@@ -930,6 +973,12 @@ class Platform:
             demo = self.demo
             if operation in ('plan','goal'):
                 engine = req.get('engine','native')
+                request.pop('_route_tolerance',None)
+                if operation=='goal':
+                    policy=req.get('disconnect_policy','stop')
+                    if policy!='stop' and (engine!='native' or policy not in ('resident_stop','finish','return','finish_return')):
+                        raise ValueError('所选断联策略与目标执行方式不匹配')
+                    request['disconnect_policy']=policy
                 if engine not in ('native','gos','platform') or engine=='platform' and req.get('explicit_execution') is not True:
                     raise ValueError('未知导航执行器')
                 request['engine'] = 'native' if demo and engine == 'gos' else engine
@@ -951,13 +1000,13 @@ class Platform:
                 engine, policy = self._patrol_execution(route, execution)
                 request.update(engine='native' if demo and engine == 'gos' else engine, disconnect_policy=policy)
         if operation=='plan':return self.plan_goal(request)
-        if operation=='goal':return self.start_goal(request)
         if policy != 'stop':
             capabilities = self.resident_navigation.capabilities()
             if capabilities.get('available') is not True:
                 raise ValueError('NOS 驻机导航服务尚未就绪，请在连接中心启用后重试')
             if policy not in capabilities.get('policies', []):
                 raise ValueError('当前 NOS 服务尚不支持所选断联策略')
+        if operation=='goal':return self.start_goal(request)
         if request['engine']=='gos':return self._start_gos_route(request,route=route)
         if request['engine']=='platform':return self._start_platform_route(request,route=route)
         return self.start_route(request,goal=route)
@@ -1015,11 +1064,16 @@ class Platform:
             if options['NavMode']==1 and (options['Gait']!=0x3002 or options['Speed']!=1):
                 raise ValueError('自主导航仅支持敏捷平地与低速，请调整配置')
             map_=copy.deepcopy(next((m for m in self.maps() if m['id']==route['map_id']),{}))
+            if not map_:raise ValueError('路线所属地图不可用，请重新核对航点')
+            for point in route['points']:
+                grid_cell(map_,point['x'],point['y'])
+            context=self.hub.context()
             link=self.link;demo=self.demo
             nav=dict(status='running',phase='validating',execution_state='preparing',message='正在核对活动地图与建图状态',
                      validation_deadline=time.monotonic()+15,index=0,route=route,progress=0,completed=0,started=time.time(),
                      options=options,pause_at_point=pause,grid_id=map_.get('grid_id',0),previous_cancelled_value=previous_cancelled,disconnect_policy=disconnect_policy)
             nav.update(self.navigation_intents.nav_fields(client_intent))
+            nav.update(run_id=uuid.uuid4().hex,stop_executor='demo' if demo else 'desktop' if disconnect_policy=='stop' else 'nos')
             self.nav=nav;self.velocity=[0.,0.,0.]
             if link:link.set_velocity(0,0,0)
         def current():
@@ -1036,21 +1090,17 @@ class Platform:
                     if not current():raise ValueError('导航启动已取消或连接已改变')
                     location=link.record(1007,2)
                     if age_of(location)>2 or location.get('items',{}).get('Location')!=0:raise ValueError('地图定位异常或数据过期，请先重定位')
-                remote=self.proxy('nos','/status')
-                if remote.get('active')!=map_.get('robot_map_name'):
-                    raise ValueError('路线地图与机器人当前活动地图不同，请先选择并同步活动地图')
-                with self.lock:
-                    if not current():raise ValueError('导航启动已取消或连接已改变')
-                if not map_.get('verified_for_robot') or map_.get('robot_ip')!=link.ip:
-                    synced=self.hub.sync_map(dict(name=map_['robot_map_name'],grid_id=map_.get('grid_id',0)))['map']
-                    if synced['id']!=route['map_id'] or not synced['verified_for_robot']:
-                        raise ValueError('地图栅格已更新，请选择同步后的地图并重新核对、保存路线')
+            identity=self.hub.verify_navigation_map(map_,route.get('fingerprint'),context=context)
             with self.lock:
                 if not current():raise ValueError('导航启动已取消或连接已改变')
+                if time.monotonic()>=nav['validation_deadline']:raise ValueError('导航地图核对超时，未下发目标')
+                nav['route']['fingerprint']=identity['fingerprint']
+                nav['grid_id']=identity['grid_id']
                 self._begin_navigation_preparation()
                 if nav['status']=='failed':raise ValueError(nav.get('error','导航准备失败'))
                 self.add_log('navigation','开始路线：'+route['name'])
-                return dict(ok=True,phase=nav.get('phase'))
+                return dict(ok=True,phase=nav.get('phase'),stop_executor=nav['stop_executor'],
+                            disconnect_stop_guaranteed=False if nav['stop_executor']=='desktop' else None)
         except Exception as exc:
             with self.lock:
                 if current():nav.update(status='failed',phase='validation_failed',execution_state='failed',error=str(exc))
@@ -1062,6 +1112,7 @@ class Platform:
                         preparation=dict(deadline=time.monotonic()+8,mode_sent_at=None,gait_sent_at=None,wake_sent_at=None,nav_query_at=None))
         self._nav_link=self.link
         if self.demo:
+            self._resolve_route_headings(self.nav['route'],self.pose,self.nav['index'])
             self.basic.update(ControlUsageMode=1,Gait=self.nav['options']['Gait'])
             self.nav.update(phase='running',execution_state='starting');self.nav.pop('warning',None)
             self._send_point()
@@ -1137,6 +1188,7 @@ class Platform:
         for key in ['wake_sent_at','mode_sent_at','gait_sent_at']:
             if prep[key] is not None and (not newer(rec,key) or not newer(motion,key)):return
         route=nav['route']
+        self._resolve_route_headings(route,loc['items'],nav['index'])
         if route.get('preview_start'):
             start=route['preview_start'];pose=loc['items']
             if math.hypot(pose.get('PosX',0)-start[0],pose.get('PosY',0)-start[1])>.3 or abs(math.atan2(math.sin(pose.get('Yaw',0)-start[2]),math.cos(pose.get('Yaw',0)-start[2])))>.3:
@@ -1183,9 +1235,13 @@ class Platform:
         deadline=time.monotonic()+.75
         while self.cancel_request and time.monotonic()<deadline:
             ack=self.link.record(1004,1)
-            if self._navigation_record_after(ack,self.cancel_request['sent_at'],self.cancel_request.get('sent_monotonic')) and ack.get('seq')==self.cancel_request['seq']:
-                if ack.get('items',{}).get('ErrorCode')==0:
-                    notice.update(state='request_confirmed',message='旧导航停止请求已确认，实际停稳以机器人反馈为准')
+            if self._native_idle_and_still(self.nav):
+                notice.update(state='idle_confirmed',message='旧连接的导航空闲和停稳反馈已确认')
+                break
+            receipt=native_feedback.stop_receipt(ack,self.cancel_request)
+            if receipt is not None:
+                if receipt:
+                    notice.update(state='request_confirmed',message='旧连接已收到取消回执，实际停稳尚未确认')
                 break
             time.sleep(.025)
         self.store.value['previous_connection_stop']=notice
@@ -1195,7 +1251,7 @@ class Platform:
 
     def _refresh_previous_navigation_stop(self):
         notice=self.store.value.get('previous_connection_stop')
-        if not notice or not self.link or notice.get('robot')!=self.link.ip or notice.get('state') not in ['unconfirmed','active_after_reconnect']:return
+        if not notice or not self.link or notice.get('robot')!=self.link.ip or notice.get('state') not in ['unconfirmed','request_confirmed','active_after_reconnect']:return
         native=self.link.record(1007,1);motion=self.link.record(1002,4);values=motion.get('items',{}).get('MotionStatus',{})
         if age_of(native)>2:return
         status=native.get('items',{}).get('Status')
@@ -1226,6 +1282,11 @@ class Platform:
         except (ValueError,OSError) as exc:
             self.nav.update(status='failed',phase='dispatch_failed',execution_state='failed',error='目标编号未能保存，未下发导航：'+str(exc))
             raise ValueError(self.nav['error'])
+        self._native_progress=native_feedback.WaypointProgress()
+        self._native_active_record=None
+        for key in ('cancel_confirmed','cancel_acknowledged','stop_confirmed','cancel_error','missing_execution_since',
+                    'desktop_localization_missing','cancel_at','cancel_monotonic','after_cancel','stop_reason','station_deadline'):
+            self.nav.pop(key,None)
         self.nav.update(value=value, sent_at=time.time(),sent_monotonic=time.monotonic(),progress_at=time.time(),progress_monotonic=time.monotonic(),
                         progress_position=None,progress_heading_error=None,execution_state='awaiting_progress',message='目标已下发，等待实际进展',demo_path_index=0)
         self.nav.pop('warning',None)
@@ -1241,51 +1302,80 @@ class Platform:
             self.basic.update(ControlUsageMode=1, MotionState=17)
 
     def _advance(self):
-        finished=self.nav['route']['points'][self.nav['index']]
-        self.nav['index'] += 1
-        self.nav['completed'] = self.nav['index']
-        self.nav['progress'] = self.nav['index']/len(self.nav['route']['points'])
+        nav=self.nav
+        index=nav['index']
+        finished=nav['route']['points'][index]
         station=finished.get('station_action')
         if station and not station_requires_gos(station):
-            result=dict(index=self.nav['index']-1,camera=station['camera'])
+            pending=dict(index=index,camera=station['camera'])
             if self.link and not self.demo:
-                after=('completed' if self.nav['index']>=len(self.nav['route']['points'])
-                       else 'paused' if self.nav.get('pause_at_point') and finished.get('type',1)==1 else 'running')
-                self.nav['desktop_station']=dict(result,after=after)
+                # Arrival alone is not completion of a waypoint with work.
+                nav['station_pending']=pending
                 self._cancel_navigation('station_parking','station_action')
                 return
-            result['error']='演示模式未读取真实相机'
-            self.nav.setdefault('station_results',[]).append(result)
-        if self.nav['index'] >= len(self.nav['route']['points']):
-            self.stop()
-            self.nav.update(after_cancel='completed',stop_reason='route_complete')
-            if not self.link:self.nav['status']='completed';self._record_route_completion()
-            else:self.add_log('navigation','全部航点已完成，已自动请求停止导航，等待确认')
-        elif self.nav.get('pause_at_point') and finished.get('type',1)==1:
-            self.stop()
-            self.nav.update(after_cancel='paused',stop_reason='waypoint_pause')
-            if not self.link:self.nav['status']='paused'
-            self.add_log('navigation','航点已完成，自动暂停；点击继续前往下一点')
+            nav.setdefault('station_results',[]).append(dict(pending,error='演示模式未读取真实相机'))
+        self._commit_waypoint(nav)
+
+    def _commit_waypoint(self,nav,*,already_parked=False):
+        points=nav['route']['points']
+        finished=points[nav['index']]
+        nav['index']+=1
+        nav.update(completed=nav['index'],progress=nav['index']/len(points))
+        final=nav['index']==len(points)
+        pause=nav.get('pause_at_point') and finished.get('type',1)==1
+        if final or pause:
+            state='completed' if final else 'paused'
+            reason='route_complete' if final else 'waypoint_pause'
+            if self.link and not already_parked:
+                self._cancel_navigation(reason,state)
+                self.add_log('navigation','已到达航点，正在确认停车')
+                return
+            nav.update(status=state,phase=state,execution_state=state,stop_reason=reason,
+                       stop_confirmed=already_parked,after_cancel=state,
+                       message='路线已完成' if final else '已停稳，点击继续前往下一点')
+            if final:self._record_route_completion(nav)
+            else:self.collection_index.record(nav)
         elif self.link and self.basic.get('ControlUsageMode')!=1:
             self._begin_navigation_preparation()
         else:
+            nav.update(status='running',phase='running')
             self._send_point()
+
+    def _record_terminal(self,nav):
+        if nav.get('status') not in ('completed','failed','cancelled'):return
+        if nav.get('route') and (nav.get('status')=='completed' or nav.get('collection_run')
+                                 or nav.get('station_results') or nav.get('station_pending')):
+            self._record_route_completion(nav)
+        else:
+            self.collection_index.record(nav)
 
     def _record_route_completion(self, nav=None):
         nav=self.nav if nav is None else nav
         if nav.get('history_saved'):return
         self.desktop_patrol_counts.finish(nav)
-        nav['history_saved']=True;nav['ended']=time.time()
-        self.add_log('navigation','路线已结束，停止请求已确认')
-        self.store.value['history'].append(copy.deepcopy(nav))
-        self.store.value['history']=self.store.value['history'][-50:];self.store.save()
+        nav['ended']=time.time()
+        self.collection_index.record(nav)
+        terminal={'completed':'任务已完成','cancelled':'任务已取消','failed':'任务未完成','paused':'任务已暂停'}
+        self.add_log('navigation',terminal.get(nav.get('status'),'任务状态已更新'))
+        history=self.store.value['history']
+        marker=nav.get('run_id') or nav.get('collection_run',{}).get('id')
+        if marker:
+            history=[item for item in history if (item.get('run_id') or item.get('collection_run',{}).get('id'))!=marker]
+        nav['history_saved']=True
+        self.store.value['history']=(history+[copy.deepcopy(nav)])[-50:]
+        try:self.store.save()
+        except OSError:
+            nav['history_saved']=False
+            nav['warning']='本机任务历史暂未写入，请检查存储空间'
+            self.add_log('warning',nav['warning'])
 
     def resume_route(self):
         if self.nav.get('engine')=='resident':
             if self.nav.get('executor')=='gos' and self.nav.get('status')=='paused':
                 return self._start_gos_route(dict(pause_at_point=self.nav.get('pause_at_point',False)),
                                              route=self.nav['route'],start_index=self.nav['index'],
-                                             station_results=self.nav.get('station_results',[]))
+                                             station_results=self.nav.get('station_results',[]),
+                                             waypoint_reports=self.nav.get('waypoint_reports',[]))
             raise ValueError('驻机任务停止后请重新核对状态并开始新任务')
         if self._greet_busy:raise ValueError('请先停止问候动作，再继续导航')
         if self.nav.get('engine')=='platform':
@@ -1293,8 +1383,11 @@ class Platform:
             route=copy.deepcopy(self.nav['route']);index=self.nav.get('index',0)
             return self._start_platform_route(dict(id=route['id'],engine='platform'),route=route,start_index=index)
         with self.lock:
-            if self.nav['status']!='paused':raise ValueError('任务不在暂停状态')
+            if self.nav['status']!='paused' or not self.nav.get('route'):raise ValueError('任务不在暂停状态')
             if self._greet_busy:raise ValueError('请先停止问候动作，再继续导航')
+            self.hub.normal_mode()
+            if self.autonomy.active or self.autonomy.onboard_task is not None or self.resident_navigation.busy():
+                raise ValueError('请先结束当前作业')
             if self.nav['index']>=len(self.nav['route']['points']):raise ValueError('所有航点已完成，请重新执行路线')
             if self.hub.busy:raise ValueError('后台操作正在进行，请等待完成')
             self.live_ready()
@@ -1302,7 +1395,7 @@ class Platform:
             nav=copy.deepcopy(self.nav);nav.update(status='running',phase='validating',execution_state='preparing',previous_cancelled_value=self.nav.get('value') if self.nav.get('cancel_confirmed') else None,
                 validation_deadline=time.monotonic()+15,message='正在核对恢复导航的地图与状态')
             nav.pop('stop_reason',None);nav.pop('error',None);self.nav=nav
-            link=self.link;demo=self.demo
+            link=self.link;demo=self.demo;context=self.hub.context()
             map_=copy.deepcopy(next((m for m in self.maps() if m['id']==nav['route']['map_id']),{}))
         def current():
             return self.nav is nav and nav['status']=='running' and nav.get('phase')=='validating' and self.link is link and self.demo==demo
@@ -1312,16 +1405,43 @@ class Platform:
                 if build.get('in_progress',True) or build.get('phase') not in ['idle','saved','discarded','interrupted','empty']:raise ValueError('建图采集或后处理尚未确认结束')
                 loc=link.record(1007,2)
                 if age_of(loc)>2 or loc.get('items',{}).get('Location')!=0:raise ValueError('定位异常或数据过期')
-                if self.proxy('nos','/status').get('active')!=map_.get('robot_map_name'):raise ValueError('活动地图已改变，请重新规划路线')
             elif self.mapping:raise ValueError('请先停止并保存建图')
+            route=nav['route']
+            identity=self.hub.verify_navigation_map(map_,route.get('fingerprint'),context=context)
+            resumed_plan=None
+            if route.get('preview_start') and not nav.get('station_pending'):
+                p=route['points'][nav['index']]
+                if demo:
+                    resumed_plan=self.plan_goal(dict(map_id=map_['id'],x=p['x'],y=p['y'],yaw=requested_yaw(p),engine='native'))
+                else:
+                    loc=link.record(1007,2)
+                    if not self._native_location_ready(loc):raise ValueError('定位异常或数据过期')
             with self.lock:
                 if not current():raise ValueError('导航恢复已取消或连接已改变')
-                self._begin_navigation_preparation()
+                if time.monotonic()>=nav['validation_deadline']:raise ValueError('导航恢复核对超时，未下发目标')
+                route['fingerprint']=identity['fingerprint']
+                if identity['grid_id']!=nav.get('grid_id',0):raise ValueError('导航栅格已改变，请重新规划')
+                if nav.get('station_pending'):
+                    if not link or not self._native_idle_and_still(nav):
+                        raise ValueError('等待原厂空闲和停稳反馈后再重试到点作业')
+                    self._start_native_station_count(nav)
+                else:
+                    # The start of the first dispatch is no longer the current pose.
+                    # Native goals replan onboard. Demos need a fresh geometric route.
+                    if resumed_plan:
+                        route['preview_path']=resumed_plan['path']
+                        route['preview_start']=[self.pose[k] for k in ('PosX','PosY','Yaw')]
+                        nav['plan']=resumed_plan
+                    elif route.get('preview_start'):
+                        route['preview_start']=[loc['items'][k] for k in ('PosX','PosY','Yaw')]
+                        route['preview_path']=[]
+                    self._begin_navigation_preparation()
                 if nav['status']=='failed':raise ValueError(nav.get('error','导航准备失败'))
                 return dict(ok=True,phase=nav.get('phase'))
         except Exception as exc:
             with self.lock:
-                if current():nav.update(status='failed',phase='validation_failed',execution_state='failed',error=str(exc))
+                if current():
+                    nav.update(status='paused',phase='paused',execution_state='paused',error=str(exc),message=str(exc))
             raise
 
     def _cancel_navigation(self,reason,after='paused',retry=False):
@@ -1338,79 +1458,133 @@ class Platform:
             self.nav.update(status='cancelling',phase='stopping',execution_state='stopping',after_cancel=after,
                             cancel_at=time.time(),cancel_monotonic=time.monotonic(),stop_reason=reason)
             self.nav.pop('cancel_confirmed',None)
-            try:self.cancel_request=self.link.command(1004,1,{},'停止导航：'+reason)
+            self.nav.update(stop_confirmed=False,cancel_acknowledged=False)
+            try:
+                self.cancel_request=self.link.command(1004,1,{},'停止导航：'+reason)
+                if self.cancel_request:
+                    self.nav['cancel_at']=self.cancel_request.get('sent_at',self.nav['cancel_at'])
+                    self.nav['cancel_monotonic']=self.cancel_request.get('sent_monotonic',self.nav['cancel_monotonic'])
             except (ValueError,OSError):
                 message='停止请求发送失败，确认前不会启动新任务'
                 self.nav.update(phase='cancel_unconfirmed',execution_state='stop_unconfirmed',error=message,cancel_error=message)
         else:self.nav.update(status=after,phase=after,execution_state=after,stop_reason=reason)
 
     def _native_idle_and_still(self,nav):
-        native=self.link.record(1007,1);items=native.get('items',{})
-        motion=self.link.record(1002,4);values=motion.get('items',{}).get('MotionStatus',{})
-        cancel_at=nav.get('cancel_at',time.time())
-        cancel_mono=nav.get('cancel_monotonic')
-        return (age_of(native)<2 and items.get('Status') in (0,4)
-                 and items.get('Value') in (None,0,nav.get('value'))
-                 and self._navigation_record_after(native,cancel_at,cancel_mono)
-                 and age_of(motion)<.5 and self._navigation_record_after(motion,cancel_at,cancel_mono)
-                 and all(isinstance(values.get(k),(int,float)) and abs(values[k])<limit
-                         for k,limit in [('LinearX',.08),('LinearY',.08),('OmegaZ',.12)]))
+        if not self.link:return False
+        wall,mono=nav.get('cancel_at'),nav.get('cancel_monotonic')
+        return (native_feedback.idle(self.link.record(1007,1),{nav.get('value')},wall,mono)
+                and native_feedback.stationary(self.link.record(1002,4),wall,mono))
+
     def _tick_native_stop(self):
         nav=self.nav
-        request=self.cancel_request
-        ack=self.link.record(1004,1)
-        matching_ack=(request and ack.get('seq')==request['seq'] and
-                      self._navigation_record_after(ack,request['sent_at'],request.get('sent_monotonic')))
-        accepted=matching_ack and ack['items'].get('ErrorCode')==0
-        stopped=self._native_idle_and_still(nav)
+        receipt=native_feedback.stop_receipt(self.link.record(1004,1),self.cancel_request)
+        if receipt is True:
+            nav.update(cancel_acknowledged=True,message='取消请求已确认，等待导航空闲与实际停稳反馈')
         status=nav.get('after_cancel','cancelled')
-        if (accepted and status!='station_action') or stopped:
-            nav.update(status=status,phase=status,execution_state=status,cancel_confirmed=True)
+        if self._native_idle_and_still(nav):
+            if status=='station_action':
+                # The first post-stop stationary measurement precedes the pose
+                # used for the job. Later motion updates must not move that bar.
+                motion=self.link.record(1002,4)
+                if not native_feedback.stationary(motion,nav.get('cancel_at'),nav.get('cancel_monotonic')):
+                    return
+                mark=nav['station_pending'].setdefault('settled',dict(
+                    at=motion.get('at'),mono=motion.get('monotonic_at'),observed=time.monotonic()))
+                pose=self.link.record(1007,2)
+                if (not native_feedback.after(pose,mark['at'],mark['mono'],max_age=.65)
+                        and time.monotonic()-mark['observed']<2):
+                    nav['message']='已停稳，等待新的到点定位'
+                    return
+            nav.update(status=status,phase=status,execution_state=status,cancel_confirmed=True,stop_confirmed=True,
+                       message='已确认导航空闲且机身停稳')
             self.cancel_request=None
             cancel_error=nav.pop('cancel_error',None)
             if cancel_error and nav.get('error')==cancel_error:nav.pop('error',None)
             if nav.get('failure_error'):nav['error']=nav.pop('failure_error')
-            if stopped and not accepted:nav['message']='已核对原厂导航空闲和停稳反馈'
             if nav.get('stop_reason')=='no_progress':
-                nav.update(message='持续无进展，停车已确认',warning='任务已暂停；可重新规划或手动调整位置')
-            if status=='completed':self._record_route_completion()
-            elif status=='station_action':self._start_native_station_count(nav)
-        elif matching_ack and not accepted:
+                nav.update(message='持续无进展，停车已确认',warning='任务已暂停，可重新规划或手动调整位置')
+            if status=='station_action':
+                self._start_native_station_count(nav)
+            elif status=='paused':
+                self.collection_index.record(nav)
+            elif status in ('completed','cancelled','failed'):
+                self._record_terminal(nav)
+            return
+        if status=='station_action':nav['station_pending'].pop('settled',None)
+        if receipt is False:
             message='机器人未接受停止请求，请重试或核对现场'
             nav.update(phase='cancel_rejected',execution_state='stop_unconfirmed',error=message,cancel_error=message)
         elif time.monotonic()-nav.get('cancel_monotonic',time.monotonic())>5:
             message='停车状态待核对，可重试结束任务或手动接管'
             nav.update(phase='cancel_unconfirmed',execution_state='stop_unconfirmed',error=message,cancel_error=message)
 
+    def _station_check(self,nav):
+        if not self._native_idle_and_still(nav):
+            return '停稳状态变化，已停止航点统计'
+        current=self.link.record(1007,2)
+        mark=nav.get('station_pending',{}).get('settled',{})
+        if (not self._native_location_ready(current)
+                or not native_feedback.after(current,mark.get('at'),mark.get('mono'),max_age=.65)):
+            return '需要停稳后的新鲜定位，请核对位置后重试'
+        state=current['items']
+        index=nav['index']
+        point=nav['route']['points'][index]
+        row=waypoint_report(index,point,point,[state[k] for k in ('PosX','PosY','Yaw')])
+        record_waypoint(nav,row)
+        if row['status']!='reached':return row['reason']
+        return None
+
+    def _station_failed(self,nav,error):
+        pending=nav['station_pending']
+        pending['error']=error
+        nav.setdefault('station_results',[]).append({k:v for k,v in pending.items() if k!='settled'})
+        nav.pop('station_deadline',None)
+        nav.update(status='paused',phase='paused',execution_state='paused',message=error,
+                   stop_reason='station_incomplete',error=error)
+        self.collection_index.record(nav)
+
     def _start_native_station_count(self,nav):
-        station=nav['desktop_station'];link=self.link
+        station=nav['station_pending'];link=self.link
+        index=station['index']
+        if index!=nav['index']:raise ValueError('航点作业编号不一致')
+        station['attempt']=station.get('attempt',0)+1
+        station.pop('error',None)
+        error=self._station_check(nav)
+        if error:
+            self._station_failed(nav,error)
+            return
         nav.update(status='running',phase='station_action',execution_state='station_action',
                    message='已停稳，正在统计航点人数',station_deadline=time.monotonic()+20)
+        attempt=station['attempt']
         def current():
             return (self.nav is nav and self.link is link and nav['status']=='running'
-                    and nav['phase']=='station_action' and not self.done)
+                    and nav['phase']=='station_action' and nav.get('station_pending') is station
+                    and station['attempt']==attempt and not self.done)
         def cancelled():
             with self.lock:
-                return not current() or not self._native_idle_and_still(nav)
+                return not current() or time.monotonic()>=nav['station_deadline'] or bool(self._station_check(nav))
         def work():
-            row=dict(index=station['index'],camera=station['camera'])
+            row=dict(index=index,camera=station['camera'],attempt=attempt)
             try:
                 row.update(count_at_station(self.cameras,link.ip,station['camera'],cancelled))
             except (CollectionCancelled,ValueError,OSError) as error:
-                row['error']=str(error) or '停稳状态变化，已停止航点统计'
+                row['error']=str(error) or '采集已中断，请重试本点作业'
+            except Exception:
+                row['error']='本点统计未完成，请检查相机与识别状态'
             with self.lock:
                 if not current():return
-                if not self._native_idle_and_still(nav):row['error']='停稳状态变化，已停止航点统计'
+                issue=self._station_check(nav) or row.get('error')
+                if time.monotonic()>=nav['station_deadline']:issue='航点人数统计超时，请重试本点作业'
+                if issue:
+                    self._station_failed(nav,issue)
+                    return
                 nav.setdefault('station_results',[]).append(row)
-                nav.pop('desktop_station',None)
-                after='paused' if row.get('error') else station['after']
-                nav.update(status=after,phase=after,execution_state=after,
-                           message=row.get('error') or '航点人数统计完成')
-                if after=='completed':self._record_route_completion()
-                elif after=='running':
-                    if self.basic.get('ControlUsageMode')==1:self._send_point()
-                    else:self._begin_navigation_preparation()
-        threading.Thread(target=work,daemon=True,name='native-station-count').start()
+                nav.pop('station_pending',None);nav.pop('station_deadline',None)
+                nav.pop('error',None)
+                nav.update(message='航点人数统计完成',phase='running',execution_state='running')
+                self._commit_waypoint(nav,already_parked=True)
+        try:threading.Thread(target=work,daemon=True,name='native-station-count').start()
+        except (OSError,RuntimeError):self._station_failed(nav,'采集线程启动失败，请重试本点作业')
 
     @staticmethod
     def _native_location_ready(record):
@@ -1437,19 +1611,12 @@ class Platform:
         distance=math.hypot(goal['x']-position[0],goal['y']-position[1])
         heading=goal['yaw'] if distance<.25 else math.atan2(goal['y']-position[1],goal['x']-position[0])
         error=abs(math.atan2(math.sin(heading-yaw),math.cos(heading-yaw)))
-        previous=nav.get('progress_position');best=nav.get('progress_heading_error')
-        if previous is None:
-            nav.update(progress_position=position,progress_at=now,progress_monotonic=mono,progress_heading_error=error)
-            nav['no_progress_s']=0.;return
-        translated=math.dist(position,previous)>.15
-        aligned=best is not None and best-error>.12
-        if translated or aligned:
-            nav.update(progress_position=position,progress_at=now,progress_monotonic=mono,
-                       progress_heading_error=error,execution_state='moving',message='正在前往目标')
+        elapsed,making_progress=self._native_progress.observe(position,distance,error,mono)
+        nav.update(progress_position=self._native_progress.last_position,progress_heading_error=self._native_progress.best_heading,
+                   progress_monotonic=self._native_progress.last_change,no_progress_s=round(elapsed,1))
+        if making_progress:
+            nav.update(progress_at=now,execution_state='moving',message='正在前往目标')
             nav.pop('warning',None)
-        elif best is None:nav['progress_heading_error']=error
-        elapsed=max(0,mono-nav.get('progress_monotonic',mono))
-        nav['no_progress_s']=round(elapsed,1)
         if elapsed>=25:
             nav.update(warning='持续无位移或有效转向，正在确认停车；确认后可重新规划或手动调整位置',
                        recovery=dict(action='replan_or_reposition',automatic_resends=0))
@@ -1467,7 +1634,7 @@ class Platform:
                 if self.link:self.link.set_velocity(0,0,0)
             self.autonomy.watchdog()
             self.point_navigation.tick()
-            if self.sdk.get('armed') and now-self.lease_at > .6:
+            if self.sdk.get('armed') and time.monotonic()-self.lease_monotonic > .6:
                 self.stop()
                 self.add_log('warning', '关节控制会话超时，已停止并转阻尼；需要重新开启会话')
             if self.demo:
@@ -1479,12 +1646,18 @@ class Platform:
                 self.pose['PosX'] += (math.cos(theta)*f-math.sin(theta)*s)*dt
                 self.pose['PosY'] += (math.sin(theta)*f+math.cos(theta)*s)*dt
                 self.pose['Yaw'] += yaw*dt
-                if self.sdk.get('armed') and hasattr(self,'trajectory'):
-                    t = min(1., (now-self.trajectory['start'])/self.trajectory['duration'])
-                    blend = t*t*(3-2*t)
-                    self.positions = [a+(b-a)*blend for a,b in zip(self.trajectory['origin'], self.target)]
-                    for i, v in enumerate(self.wheels):
-                        self.positions[i*4+3] += v*dt
+                if self.sdk.get('armed') and self.trajectory:
+                    # The command lifetime is independent of browser session renewal.
+                    track=self.trajectory
+                    elapsed=max(0., min(track['duration'],time.monotonic()-track['start']))
+                    t=elapsed/track['duration']
+                    blend=t*t*(3-2*t)
+                    self.positions=[a+(b-a)*blend for a,b in zip(track['origin'],self.target)]
+                    for i,v in enumerate(self.wheels):
+                        self.positions[i*4+3]=track['origin'][i*4+3]+v*elapsed
+                    if t>=1.:
+                        self.wheels=[0.]*4
+                        self.trajectory=None
                 if self.nav['status'] == 'running' and self.nav.get('engine')!='platform':
                     p = self.nav['route']['points'][self.nav['index']]
                     reference=self.nav['route'].get('preview_path') if self.nav['route'].get('temporary') else None
@@ -1553,7 +1726,7 @@ class Platform:
                 self._tick_navigation_preparation(now)
             if (self.nav['status']=='running' and self.nav.get('phase')=='station_action'
                     and time.monotonic()>self.nav.get('station_deadline',math.inf)):
-                self.nav.update(status='paused',phase='paused',execution_state='paused',message='航点人数统计超时，任务已暂停')
+                self._station_failed(self.nav,'航点人数统计超时，请重试本点作业')
             if self.nav['status']=='running' and self.nav.get('phase')=='validating' and time.monotonic()>self.nav['validation_deadline']:
                 self.nav.update(status='failed',phase='validation_timeout',execution_state='failed',error='导航地图核对超时，未下发目标')
             if self.nav['status']=='running' and self.nav.get('engine')!='platform' and self.nav.get('phase','running')=='running':
@@ -1573,37 +1746,45 @@ class Platform:
             nav['warning']='机器人控制状态未就绪，正在确认停止导航'
             self._cancel_navigation('control_state_changed','paused')
             return
-        if matches and reported.get('Status')==255:
-            nav['warning']='机器人端已暂停导航，正在确认停止'
-            self._cancel_navigation('robot_paused','paused')
-            return
-        if matches and reported.get('Status')==0 and reported.get('ErrorCode')==0x2302:
-            nav.update(status='cancelled',phase='cancelled',execution_state='cancelled',
-                       stop_reason='robot_cancelled',message='机器人端已取消本次任务')
-            return
-        # The original controller's matched terminal report decides arrival.
-        # Desktop localization is used for progress feedback while it is fresh.
+        # Consume at most one outcome for this goal, from the latest meaningful feedback.
         records=[r for r in receipts if (r.get('type'),r.get('command')) in [(1003,1),(1007,1)]]
         records += [self.link.record(1003,1),native]
-        for record in sorted(records,key=lambda r:r.get('monotonic_at',r.get('at',0))):
-            items=record.get('items',{})
-            if not self._navigation_record_after(record,nav['sent_at'],nav.get('sent_monotonic')) or items.get('Value')!=value:
-                continue
-            code=items.get('ErrorCode',0);status=items.get('Status')
-            if (code==0x2300 and status in (0,4)) or (status==4 and code==0):
-                nav['last_completion']=dict(value=value,status=status,error_code=code,at=record['at'])
-                self.add_log('navigation','航点 %s/%s 已完成（Value=%s，Status=%s，0x%04X）'%(
-                    nav['index']+1,len(nav['route']['points']),value,status,code))
-                self._advance()
+        # A newer active report can disappear from the transport cache after
+        # a generic idle poll. Do not resurrect a superseded success packet.
+        if self._native_active_record:records.append(self._native_active_record)
+        kind,record=native_feedback.goal_result(records,value,nav['sent_at'],nav.get('sent_monotonic'))
+        if kind=='active':self._native_active_record=record
+        if kind=='override':
+            cancelled=record['items'].get('ErrorCode')==0x2302
+            nav['warning']='机器人端已取消任务，正在确认停车' if cancelled else '机器人端已暂停导航，正在确认停止'
+            self._cancel_navigation('robot_cancelled' if cancelled else 'robot_paused','cancelled' if cancelled else 'paused')
+            return
+        if kind=='failed':
+            nav['error']=explain_error(record['items']['ErrorCode'])['title']
+            self._cancel_navigation('vendor_error','failed')
+            return
+        if kind=='arrived':
+            items=record['items']
+            if age_of(native)<2 and reported.get('Status') in native_feedback.ACTIVE and reported.get('Value')!=value:
+                nav.update(status='failed',phase='lost_ownership',execution_state='failed',
+                           error='机器人已在执行其他任务，旧路线未继续',stop_confirmed=False)
+                self._record_terminal(nav)
                 return
-            if code not in (0,12,0x2300):
-                nav.update(status='failed',phase='failed',execution_state='failed',error=explain_error(code)['title'])
-                return
+            status,code=items['Status'],items.get('ErrorCode',0)
+            nav['last_completion']=dict(value=value,status=status,error_code=code,at=record.get('at',now))
+            self.add_log('navigation','航点 %s/%s 到达（Value=%s，Status=%s，0x%04X）'%(
+                nav['index']+1,len(nav['route']['points']),value,status,code))
+            self._advance()
+            return
         if self.basic.get('ControlUsageMode')!=1:
             nav['warning']='已离开导航控制模式，正在确认停止'
             self._cancel_navigation('control_state_changed','paused')
             return
         mono=time.monotonic()
+        if mono-nav.get('sent_monotonic',mono)>1800:
+            nav['warning']='本航点执行已超时，正在确认停车'
+            self._cancel_navigation('waypoint_timeout','paused')
+            return
         if mono-nav.get('sent_monotonic',mono)>180 and not vendor_active:
             nav['error']='未确认原厂导航仍在执行，正在确认停车'
             self._cancel_navigation('navigation_timeout','paused')
@@ -1625,25 +1806,50 @@ class Platform:
                        execution_state='awaiting_progress',message='电脑定位回报已恢复')
         self._tick_navigation_progress(pose,now)
 
+    def _sdk_context(self):
+        target=self.hub.connections.value['targets']['sdk']
+        endpoint=(self.hub.connections.endpoint('sdk') if target.get('enabled')
+                  else (self.config.get('sdk'),self.bridge_token))
+        return (self._plan_generation,self.link,self.demo,target.get('host'),endpoint,self.session)
+
+    def _poll_sdk_once(self):
+        # Never wait for the agent while holding the platform state lock.
+        with self.lock:
+            context=self._sdk_context()
+            if self.demo or not context[4][0]:
+                return
+        try:
+            status=self.proxy('sdk','/status',timeout=1)
+            if not isinstance(status,dict):
+                raise ValueError('SDK 反馈格式无效')
+            fresh=status.get('fresh') is True and len(status.get('joints') or [])==16
+            positions=[number(j['position']) for j in status['joints']] if fresh else None
+        except (KeyError,TypeError,ValueError,OSError):
+            with self.lock:
+                if context==self._sdk_context():
+                    self.sdk.update(connected=False,fresh=False)
+            return
+        with self.lock:
+            if context!=self._sdk_context():
+                return
+            self.sdk.update(status,fresh=fresh)
+            self.sdk_seen=time.monotonic()
+            if self.session and status.get('armed') is False:
+                self._clear_joint_session()
+            if positions is not None:
+                self.positions=positions
+
     def bridge_poll(self):
         while not self.done:
-            if not self.demo and (self.config.get('sdk') or self.hub.connections.value['targets']['sdk']['enabled']):
-                try:
-                    status = self.proxy('sdk','/status',timeout=1)
-                    with self.lock:
-                        self.sdk.update(status)
-                        self.sdk_seen=time.time()
-                        if status.get('fresh') and len(status.get('joints',[]))==16:
-                            self.positions=[j['position'] for j in status['joints']]
-                except ValueError:
-                    with self.lock: self.sdk['connected']=False
+            self._poll_sdk_once()
             time.sleep(.25)
 
     def snapshot(self):
         with self.lock:
             now=time.time()
             basic_record=self.link.record(1002,6) if self.link else {}
-            online=self.demo or age_of(basic_record)<2
+            basic_age=0. if self.demo else age_of(basic_record)
+            online=basic_age<2
             if self.demo:
                 t=now%300
                 dev=dict(BatteryList=[dict(BatteryLevel=86,Voltage=76.2,battery_temperature=31),dict(BatteryLevel=84,Voltage=76.0,battery_temperature=32)],
@@ -1676,7 +1882,7 @@ class Platform:
                 motion=motion_record.get('items',{}).get('MotionStatus',{})
                 motion_age=age_of(motion_record)
                 sdk=dict(self.sdk)
-                sdk['connected']=sdk.get('connected',False) and age_of(dict(at=self.sdk_seen))<2
+                sdk['connected']=sdk.get('connected',False) and age_of(dict(monotonic_at=self.sdk_seen))<2
                 joints=[dict(j,position=None,target=None,velocity=None,torque=None,temperature=None,fresh=False,source='unavailable') for j in JOINTS]
                 temps=dev.get('DeviceTemperature',{}).get('Motor',[])
                 for i,j in enumerate(joints):
@@ -1701,7 +1907,8 @@ class Platform:
                 motion_age=motion_age,
                 relocation_epoch=(self._plan_generation,id(self.link),self.pose.get('Relocation')))
             return dict(mode='demo' if self.demo else 'live',online=bool(online),server_instance=self.instance_id,pose_view=pose_view,resident_navigation=self.resident_navigation.snapshot(),
-                        connection_generation=self._plan_generation,
+                        connection_generation=self._plan_generation,demo_workspace=self.demo_workspace,
+                        basic_age_s=basic_age if online else None,sdk_mode=self.hub.sdk_mode.get('state','unknown'),
                         navigation_preparation=dict(client_intent_protocol=1,verify_current_localization=True),
                         previous_connection_stop=copy.deepcopy(self.store.value.get('previous_connection_stop')),
                         ip=self.link.ip if self.link else None,basic=self.basic,motion=motion,body_attitude=attitude,
@@ -1876,6 +2083,7 @@ class Handler(original.Handler):
             if p.startswith(('/api/','/video/','/maps/','/export/')) and not self._auth():
                 return self._json(dict(ok=False,err='需要登录控制台'),401)
             if p in ['/api/platform','/api/status']: return self._json(APP.snapshot())
+            if p=='/api/network/signal': return self._json(APP.robot_wifi_status())
             if p=='/api/camera/frame':return self._camera_frame(parse_qs(urlparse(self.path).query))
             if p=='/api/ppe/frame':return self._ppe_frame(parse_qs(urlparse(self.path).query))
             if p=='/api/maps/library/preview':
@@ -2022,7 +2230,9 @@ class Handler(original.Handler):
                             if APP.nav['status']=='cancelling':APP.point_navigation.after_stop=after
                             else:APP.nav.update(status=after,phase=after,execution_state=after)
                         elif APP.nav['status']=='cancelling': APP.nav['after_cancel']=after
-                        else: APP.nav['status']=after
+                        else:
+                            APP.nav.update(status=after,phase=after,execution_state=after)
+                            APP._record_terminal(APP.nav)
                 elif p=='/api/maps/import': result=APP.import_map(req)
                 elif p=='/api/pose/save':
                     pose=dict(id=uuid.uuid4().hex[:10],name=str(req.get('name','新姿态'))[:80],positions=list(APP.positions))
@@ -2124,11 +2334,12 @@ def main():
     if args.bind not in ['127.0.0.1','localhost','::1'] and not TOKEN and not args.share:
         ap.error('开放局域网访问需通过 M20_API_TOKEN 配置令牌')
     if args.ppe_model: original.PPE_MODEL_PATH=args.ppe_model
-    store=Store(Path(args.data_dir)/'workspace.json') if args.data_dir else Store()
+    directory=Path(args.data_dir) if args.data_dir else ROOT/'data'/('demo' if args.demo else '')
+    store=Store(directory/'workspace.json')
     from m20.platform_host import lock_workspace
     try:instance_lock=lock_workspace(store.path.parent)
     except ValueError as exc:ap.error(str(exc))
-    APP=Platform(store)
+    APP=Platform(store,demo_workspace=args.demo)
     if args.share:
         try:
             ACCESS,args.bind,share_notice=shared_listener(APP.store.path.parent,args.share,args.http,args.token)
@@ -2162,10 +2373,12 @@ def main():
         APP.resident_navigation.close()
         if not preserve_resident:APP.stop()
         APP.hub.close()
+        APP.training.close()
         APP.autonomy.vision.stop()
         APP.map_learning.close()
         APP.people.stop()
         APP.desktop_patrol_counts.finish()
+        APP.collection_index.close()
         APP.cameras.close()
         if APP.link: APP.link.close(stop=not (preserve_resident or APP.autonomy.onboard_task is not None))
         if original.PPE: original.PPE.stop()

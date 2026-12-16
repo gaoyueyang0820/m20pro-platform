@@ -22,6 +22,31 @@ from m20.platform_core import JOINTS, NEUTRAL, ROOT, RobotLink, Store, Training,
 from sdk_bridge import JointController
 
 
+def synthetic_nos(role,path,*args,**kwargs):
+    if path=='/maps/list':return dict(active='test',maps=[dict(name='test',grids=[0])])
+    if path=='/maps/grid':
+        return dict(name='test',robot_map_name='test',active=True,grid_id=0,resolution=.1,
+                    origin=[-10,-10,0],pgm=base64.b64encode(synthetic_grid()).decode())
+    return dict(active='test',phase='idle',in_progress=False)
+
+
+def synthetic_grid():
+    return b'P5\n200 200\n255\n'+b'\xff'*40000
+
+
+def station_stamps(app):
+    # Distinct receive instants for 1002:4 and the following 1007:2 even on a
+    # test host whose wall clock has microsecond (or lower) resolution.
+    now=time.monotonic()
+    app.link.records[1002,4]['monotonic_at']=(app.nav['cancel_monotonic']+now)/2
+    app.link.records[1007,2]['monotonic_at']=now
+
+
+def parked(app):
+    app.link.put(1007,1,dict(Value=app.nav.get('value'),Status=0,ErrorCode=0))
+    app.link.put(1002,4,dict(MotionStatus=dict(LinearX=0.,LinearY=0.,OmegaZ=0.)))
+
+
 class FakeLink:
     def __init__(self):
         self.ip='127.0.0.1';self.sent=[];self.records={};self.inhibit=False
@@ -44,11 +69,17 @@ class PlatformTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
         self.app=web.Platform(Store(Path(self.temp.name)/'workspace.json'))
-    def tearDown(self):self.temp.cleanup()
+    def tearDown(self):
+        self.app.done=True
+        self.app.desktop_patrol_counts.finish()
+        self.app.collection_index.close()
+        self.temp.cleanup()
     def live(self):
         a=self.app;a.demo=False;a.link=FakeLink();a.basic=dict(HES=0,MotionState=17,ControlUsageMode=0)
         a.store.value['maps']=[dict(id='test',name='test',robot_map_name='test',verified_for_robot=True,robot_ip='127.0.0.1',origin=[-10,-10,0],width=200,height=200,resolution=.1)]
-        a.proxy=lambda *args,**kwargs:dict(active='test',phase='idle',in_progress=False)
+        folder=a.store.path.parent/'maps';folder.mkdir(exist_ok=True)
+        (folder/'test.pgm').write_bytes(synthetic_grid())
+        a.proxy=synthetic_nos
         a.hub.remote_maps=lambda path,req=None,timeout=120,context=None:a.proxy('nos',path,req,timeout=timeout)
         return a
     def route(self,live=False):
@@ -81,7 +112,7 @@ class PlatformTests(unittest.TestCase):
     def test_joint_lease_expiry_stops(self):
         a=self.app;r=a.joint_control('arm',dict(rig_confirmed=True))
         a.joint_control('set',dict(session=r['session'],index=0,value=.1))
-        a.lease_at=time.time()-1;a.tick(.01)
+        a.lease_monotonic=time.monotonic()-1;a.tick(.01)
         self.assertFalse(a.sdk['armed']);self.assertIsNone(a.session);self.assertEqual(a.target,a.positions)
     def test_leg_lower_returns_to_anchor(self):
         a=self.app;s=a.joint_control('arm',dict(rig_confirmed=True))['session']
@@ -140,6 +171,8 @@ class PlatformTests(unittest.TestCase):
         a.tick(.01);self.assertEqual(a.nav['status'],'cancelling');self.assertEqual(a.nav['completed'],2)
         self.assertEqual(a.link.sent[-1]['type'],1004)
         a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']);a.tick(.01)
+        self.assertEqual(a.nav['status'],'cancelling')
+        parked(a);a.tick(.01)
         self.assertEqual(a.nav['status'],'completed')
         a.tick(.01);self.assertEqual(len(a.link.sent),sent+1)
     def test_idle_ack_cancel_and_active_status_do_not_complete_a_point(self):
@@ -149,6 +182,8 @@ class PlatformTests(unittest.TestCase):
             a.link.put(1007,1,dict(Value=value,Status=status,ErrorCode=code));a.tick(.01)
             self.assertEqual(a.nav['index'],0);self.assertEqual(a.nav['status'],'running')
         a.link.put(1007,1,dict(Value=value,Status=0,ErrorCode=0x2302));a.tick(.01)
+        self.assertEqual(a.nav['status'],'cancelling')
+        parked(a);a.tick(.01)
         self.assertEqual(a.nav['index'],0);self.assertEqual(a.nav['status'],'cancelled')
     def test_success_for_wrong_value_or_before_dispatch_cannot_advance(self):
         a=self.app;r=self.route(True);a.start_route(dict(id=r['id']))
@@ -176,6 +211,8 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(a.nav['status'],'cancelling');self.assertEqual(a.nav['completed'],1)
         self.assertEqual([r['type'] for r in a.link.sent],[1003,1004])
         a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']);a.tick(.01)
+        self.assertEqual(a.nav['status'],'cancelling')
+        parked(a);a.tick(.01)
         self.assertEqual(a.nav['status'],'paused')
         a.tick(.01);self.assertEqual(len(a.link.sent),2)
         a.resume_route();self.assertEqual(a.link.sent[-1]['items']['PosX'],1)
@@ -192,6 +229,8 @@ class PlatformTests(unittest.TestCase):
         a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']+1);a.tick(.01)
         self.assertEqual(a.nav['status'],'cancelling')
         a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']);a.tick(.01)
+        self.assertEqual(a.nav['status'],'cancelling')
+        parked(a);a.tick(.01)
         self.assertEqual(a.nav['status'],'cancelled')
     def test_loss_of_location_and_original_task_feedback_pauses_route(self):
         a=self.app;r=self.route(True);a.start_route(dict(id=r['id']))
@@ -201,6 +240,8 @@ class PlatformTests(unittest.TestCase):
         a.tick(.01)
         self.assertEqual(a.nav['status'],'cancelling');self.assertEqual(a.link.sent[-1]['type'],1004)
         a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']);a.tick(.01)
+        self.assertEqual(a.nav['status'],'cancelling')
+        parked(a);a.tick(.01)
         self.assertEqual(a.nav['status'],'paused')
     def test_map_change_prevents_navigation(self):
         r=self.route(True);self.app.proxy=lambda *args,**kwargs:dict(active='different')
@@ -209,7 +250,7 @@ class PlatformTests(unittest.TestCase):
         r=self.route(True);a=self.app;a.store.value['maps'][0]['verified_for_robot']=False
         grid=dict(ok=True,name='test',robot_map_name='test',grid_id=0,active=True,resolution=.1,origin=[-10,-10,0],
                   pgm=base64.b64encode(b'P5\n200 200\n255\n'+b'\xff'*40000).decode())
-        a.hub.remote_maps=lambda path,*args,**kwargs:dict(phase='idle',in_progress=False) if path=='/maps/build/status' else grid
+        a.hub.remote_maps=lambda path,*args,**kwargs:grid if path=='/maps/grid' else synthetic_nos('nos',path)
         a.start_route(dict(id=r['id']))
         self.assertTrue(a.store.value['maps'][0]['verified_for_robot']);self.assertEqual(a.nav['status'],'running')
         self.assertEqual(a.nav['route']['map_id'],'test')

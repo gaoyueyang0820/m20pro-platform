@@ -203,7 +203,7 @@ function openMapActivation(name,grid=0){
  if(!map)throw Error('地图列表已变化，请刷新后再选择');
  const cleanup=mapLibrary.management_version===1&&mapLibrary.desktop_management_version===1&&mapLibrary.catalog_integrity_protocol===1&&mapLibrary.desktop_catalog_integrity_protocol===1&&map.cleanup_base&&map.cleanup_base===mapLibrary.active&&map.name!==mapLibrary.active;
  const cleanupBase=cleanup?map.cleanup_base:null;
- modal('启用地图',`<p>使用 <strong>${esc(mapLabel(map))}</strong> 进行定位和导航。</p>${cleanup?`<label class="map-cleanup-choice"><input id="map-cleanup-previous" type="checkbox" checked> 将已合并的旧版本移入回收站</label><p class="help">${esc(map.cleanup_base)} 可从回收站恢复；仍有任务或路线使用时会自动保留。</p>`:''}`,[{label:'启用地图',ui:'hub-confirm-apply'}]);
+ modal('启用地图',`<p>启用 <strong>${esc(mapLabel(map))}</strong> 并重启定位。请在同步栅格 ${esc(grid)} 后核对机器人位置。</p>${cleanup?`<label class="map-cleanup-choice"><input id="map-cleanup-previous" type="checkbox" checked> 将已合并的旧版本移入回收站</label><p class="help">${esc(map.cleanup_base)} 可从回收站恢复；仍有任务或路线使用时会自动保留。</p>`:''}`,[{label:'启用地图',ui:'hub-confirm-apply'}]);
  const dialog=mapDialogGeneration;mapOwnedDialog=dialog;
  ui['hub-confirm-apply']=async()=>{
   requireMapMutation(scope,dialog);if(mapEditBusy)return;
@@ -213,6 +213,16 @@ function openMapActivation(name,grid=0){
   try{
    const result=await job('/api/maps/library/apply',{name,grid_id:grid,cleanup_previous:cleanupPrevious,...(cleanupPrevious?{cleanup_base:cleanupBase}:{})},'启用地图并同步导航',()=>mapOperationCurrent(token));
    if(!mapOperationCurrent(token)||!result)return;
+   if(result.applied&&result.sync_pending){
+    if(typeof invalidateGoalPlan==='function')invalidateGoalPlan();
+    await fetchState();if(!mapOperationCurrent(token))return;
+    invalidateMapList();await loadMapLibrary();if(!mapOperationCurrent(token))return;
+    selectedRemote=result.active||name;paintMapLibrary();
+    if(page==='autonomy')navigate('maps');
+    const message=result.message||'地图已启用，导航栅格暂未同步';
+    toast(message+'。请核对活动地图后点击“同步活动地图”。',true);
+    return result;
+   }
    if(mapId!==result.map.id){points=[];routeId=null;if(typeof invalidateGoalPlan==='function')invalidateGoalPlan();}mapId=result.map.id;
    await fetchState();if(!mapOperationCurrent(token))return;invalidateMapList();await loadMapLibrary();if(!mapOperationCurrent(token))return;
    reconcileMapSelection(result.cleanup?.ok?cleanupBase:null);render();

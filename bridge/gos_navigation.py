@@ -16,19 +16,21 @@ from bridge.resident_mission import atomic
 from bridge.gos_exploration import GOSExploration, exploration_spec
 from bridge.task_collection import RouteCollection, collection_page
 from m20.map_catalog import read_json
+from m20.map_grid import MAX_BYTES, grid_cell, grid_parameters, pgm_pixels
 from m20.local_trajectory import TrajectoryFollower
 from m20.motion_response import MotionResponse
 from m20.navigation_disconnect import finite, identity, specification
 from m20.navigation_planner import GridPlanner
 from m20.patrol_actions import StationActions, station_spec
 from m20.platform_core import RobotLink, age_of, number
-from m20.point_navigation import PointNavigator, navigation_observation, stationary_feedback
+from m20.point_navigation import PointNavigator, navigation_observation, stationary_feedback, station_pose
+from m20.waypoint_evidence import WaypointMismatch, record_waypoint, waypoint_report
 from m20.task_collectors import check_collectors, collector_specs
 
 
 GOS_LEASE_SECONDS = 5.
 STOPPED = frozenset(('idle', 'paused', 'completed', 'cancelled', 'failed'))
-MAX_PGM = 12_000_000
+MAX_PGM = MAX_BYTES
 
 
 def pack_grid(raw, source):
@@ -42,7 +44,7 @@ def pack_grid(raw, source):
     return grid
 
 
-def unpack_grid(grid):
+def unpack_grid(grid, *, dimensions=False):
     if not isinstance(grid, dict):
         raise ValueError('缺少导航栅格')
     try:
@@ -55,15 +57,9 @@ def unpack_grid(grid):
         raise ValueError('导航栅格超过大小限制或传输不完整')
     if hashlib.sha256(raw).hexdigest() != grid.get('sha256'):
         raise ValueError('导航栅格指纹不匹配')
-    origin = grid.get('origin')
-    if not isinstance(origin, list) or len(origin) != 3 or abs(finite(origin[2])) > 1e-6:
-        raise ValueError('导航栅格坐标系无效')
-    options = dict(resolution=number(grid.get('resolution'), .001, 1),
-                   origin=[finite(v) for v in origin], negate=grid.get('negate', 0),
-                   free_thresh=number(grid.get('free_thresh'), 0, 1),
-                   occupied_thresh=number(grid.get('occupied_thresh'), 0, 1))
-    if options['negate'] not in (0, 1) or options['free_thresh'] >= options['occupied_thresh']:
-        raise ValueError('导航栅格阈值无效')
+    options = grid_parameters(grid, require_geometry=True)
+    w,h,_ = pgm_pixels(raw)
+    if dimensions:return raw,options,(w,h)
     return raw, options
 
 
@@ -219,7 +215,7 @@ class GOSNavigation:
 
     def _persist(self):
         saved = {key: copy.deepcopy(self.nav[key]) for key in
-                 ('status', 'phase', 'index', 'completed', 'message', 'station_results', 'cancel_confirmed', 'collection')
+                 ('status', 'phase', 'index', 'completed', 'message', 'station_results', 'waypoint_reports', 'cancel_confirmed', 'collection')
                  if key in self.nav}
         if self.collection is not None:
             saved['collection'] = self.collection.snapshot()
@@ -240,7 +236,10 @@ class GOSNavigation:
                         stage=nav['phase'], completed=nav['completed'], active=nav['status'] not in STOPPED,
                         stop_confirmed=bool(nav.get('cancel_confirmed')), message=nav.get('message', ''),
                         station_results=copy.deepcopy(nav.get('station_results', [])),
-                        plan=dict(path=visible, goal=copy.deepcopy(plan.get('goal'))) if visible else None)
+                        waypoint_reports=copy.deepcopy(nav.get('waypoint_reports', [])),
+                        plan=dict(path=visible, **{k:copy.deepcopy(plan[k]) for k in
+                            ('goal','requested_goal','goal_adjustment','waypoint_reports','route_through')
+                            if k in plan}) if visible else None)
             if self.job.get('kind') == 'exploration':
                 capture_id = self.job['capture_id']
                 detail = (self.navigator.report() if self.navigator is not None else
@@ -287,14 +286,22 @@ class GOSNavigation:
         self.velocity = values
 
     def station_action(self, index, action, pose, guard):
-        record = self.link.record(1007, 2)
-        located = record.get('items', {})
-        if age_of(record) >= .65 or located.get('Location') != 0:
-            raise ValueError('到点定位已过期，请重新核对航点')
-        pose = [finite(located.get(k)) for k in ('PosX', 'PosY', 'Yaw')]
-        row = dict(index=index, pose=list(pose), **self.actions.run(action, guard))
-        with self.lock:
+        def checked_pose():
             guard()
+            with self.lock:
+                point=self.nav['route']['points'][index]
+                previous=next((r for r in self.nav.get('waypoint_reports',[]) if r['index']==index),{})
+                actual=station_pose(self.link,0.)
+                report=waypoint_report(index,point,previous.get('planned') or point,actual)
+                record_waypoint(self.nav,report)
+                if report['status']!='reached':
+                    raise WaypointMismatch(report['reason'])
+                return actual
+        actual=checked_pose()
+        result=self.actions.run(action,checked_pose)
+        with self.lock:
+            checked_pose()
+            row=dict(index=index,pose=actual,**result)
             self.nav.setdefault('station_results', []).append(row)
             self.nav.update(index=index+1,completed=index+1)
             self._persist()
@@ -339,9 +346,7 @@ class GOSNavigation:
             raise ValueError('起点或目标坐标无效')
         yaw = finite(yaw) if yaw is not None else None
         planner = GridPlanner(raw, **options, soft_static_speckles=True)
-        gx,gy=planner.cell(*goal)
-        if not (0<=gx<planner.w and 0<=gy<planner.h):
-            raise ValueError('目标位于地图范围外')
+        grid_cell(planner.source_grid, *goal)
         try:
             plan = planner.plan(start, goal, yaw, goal_tolerance=.65)
         except ValueError:
@@ -370,7 +375,10 @@ class GOSNavigation:
         if collectors:
             spec['collectors'] = collectors
         digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
-        raw, grid = unpack_grid(request.get('grid'))
+        raw, grid, (w,h) = unpack_grid(request.get('grid'),dimensions=True)
+        meta=dict(grid,width=w,height=h)
+        for point in spec['points']:
+            grid_cell(meta,point['x'],point['y'])
         if (hashlib.sha256(raw).hexdigest() != spec['map']['sha256']
                 or any(grid[k] != spec['map'][k] for k in ('resolution', 'origin'))):
             raise ValueError('GOS 收到的栅格与 NOS 活动地图不一致')

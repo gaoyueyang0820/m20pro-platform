@@ -2,7 +2,8 @@
 import sys,threading,time,unittest
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from m20.camera_streams import Cameras,decoded_frame_type
+from m20.camera_streams import CameraFeed,Cameras,decoded_frame_type
+from m20.ffmpeg_capture import FrameQuality
 
 class Decoder:
     CAP_FFMPEG=1;CAP_PROP_OPEN_TIMEOUT_MSEC=2;CAP_PROP_READ_TIMEOUT_MSEC=3
@@ -57,7 +58,47 @@ class FrameSyncTests(unittest.TestCase):
         try:
             feed.subscribe();self.assertIsNotNone(feed.read(timeout=1));self.assertFalse(feed.status()['frame_type_supported'])
             self.assertFalse(feed.status()['awaiting_keyframe'])
+            self.assertEqual(feed.status()['quality'],'unknown')
+            self.assertFalse(feed.status()['perception_ready'])
+            self.assertIsNone(feed.read_perception(-1,.03))
+            self.assertIsNone(feed.read_raw(-1,.03))
         finally:pool.close()
+
+    def test_shared_preview_uses_damaged_frames_but_inference_waits_for_resync(self):
+        import queue
+        from types import SimpleNamespace as NS
+        pending=queue.Queue()
+        class Capture:
+            def isOpened(self):return True
+            def read(self):
+                try:item=pending.get(timeout=2)
+                except queue.Empty:return False,None
+                if item is None:return False,None
+                self.last_quality,content=item
+                return True,NS(shape=(2,4,3),content=content)
+            def get(self,prop):return ord(self.last_quality.kind)
+            def release(self):pass
+        feed=CameraFeed(Decoder(),'camera','front',open_capture=Capture)
+        try:
+            feed.subscribe()
+            pending.put((FrameQuality(0,'I',True,0,0,0),b'clean'))
+            stamp,jpeg=feed.read_perception(-1,1)
+            self.assertTrue(stamp.current(1.));self.assertEqual(jpeg,b'clean')
+            pending.put((FrameQuality(1,'P',False,1,1,0),b'concealed'))
+            seq,jpeg=feed.read(stamp.sequence,1)
+            self.assertEqual(jpeg,b'concealed')
+            self.assertFalse(stamp.current(1.))
+            self.assertTrue(feed.status()['fresh']);self.assertFalse(feed.status()['perception_ready'])
+            self.assertIsNone(feed.read_perception(-1,.02))
+            self.assertIsNone(feed.read_raw(-1,.02))
+            pending.put((FrameQuality(4,'I',True,1,3,1),b'recovered'))
+            restored,jpeg=feed.read_perception(seq,1)
+            self.assertTrue(restored.current(1.));self.assertEqual(jpeg,b'recovered')
+            self.assertFalse(stamp.current(1.))
+            status=feed.status()
+            self.assertEqual((status['quality_faults'],status['quarantined_frames'],status['quality_recoveries']),(1,3,1))
+        finally:
+            feed.close();pending.put(None)
     def test_predictive_only_decoder_automatically_reopens_and_recovers_both_views(self):
         from unittest.mock import patch
         class RecoveringDecoder(Decoder):

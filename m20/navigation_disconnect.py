@@ -11,9 +11,12 @@ import re
 import threading
 import uuid
 
-POLICIES={'stop':'断联停车','finish':'断联后完成任务','return':'断联后沿原路返回',
+POLICIES={'stop':'断联停车','resident_stop':'机载断联停车','finish':'断联后完成任务','return':'断联后沿原路返回',
           'finish_return':'断联后完成任务并原路返回'}
 TERMINAL={'idle','completed','cancelled','failed','interrupted'}
+CANCEL_ATTEMPTS=3
+RETRY_INTERVAL=2.
+STOP_WARNING_AFTER=8.
 
 
 def finite(value):
@@ -27,7 +30,9 @@ def point(value):
     x,y,yaw=(finite(value.get(k)) for k in ('x','y','yaw'))
     if max(abs(x),abs(y))>10000 or not -math.pi<=yaw<=math.pi:raise ValueError('任务点超出范围')
     if type(value.get('type',1)) is not int or value.get('type',1) not in (0,1):raise ValueError('断联任务暂不支持充电或特殊类型点')
-    return dict(x=x,y=y,yaw=yaw,type=1)
+    p=dict(x=x,y=y,yaw=yaw,type=value.get('type',1))
+    if value.get('yaw_mode')=='auto':p['yaw_mode']='auto'
+    return p
 
 
 def identity(value):
@@ -118,11 +123,17 @@ class ResidentMission:
     def restore(self,receipt):
         """After service restart, never resume movement from a saved receipt."""
         with self.lock:
-            self.revoked=set(receipt.get('revoked',[]));self.job=receipt.get('job');self.trace.points=receipt.get('trace',[])
+            self.revoked=set(receipt.get('revoked',[]));self.job=copy.deepcopy(receipt.get('job'));self.trace.points=copy.deepcopy(receipt.get('trace',[]))
             saved=receipt.get('phase')
             self.phase=saved if self.job and saved in ('completed','cancelled','failed') else 'interrupted' if self.job else 'idle'
             self.pending=None;self.goal=None
-            if self.phase=='interrupted':self.job.update(reconciliation_required=True,message='驻机服务曾中断，先核对并确认停车；不会自动恢复任务')
+            if self.phase=='interrupted':
+                # Receipts concern the old socket/monotonic epoch. A new driver
+                # has to re-establish stop evidence, never resume an old goal.
+                for key in ('cancel_receipt','cancel_acknowledged','stop_retry_at','stop_started',
+                            'stop_attempts','stop_retry_id','return_points','after_stop'):
+                    self.job.pop(key,None)
+                self.job.update(reconciliation_required=True,message='驻机服务曾中断，正在核对停车状态，不会自动恢复任务')
     def start(self,request,frame,now):
         spec=specification(request);now=finite(now)
         digest=hashlib.sha256(json.dumps(spec,sort_keys=True).encode()).hexdigest()
@@ -142,15 +153,28 @@ class ResidentMission:
             self.last_pulse=now;self._persist();return self.public()
     def pulse(self,mission,owner,now):
         with self.lock:
-            self._owner(mission,owner);self.last_pulse=finite(now);return self.public()
+            self._owner(mission,owner)
+            now=finite(now)
+            # A delayed pulse must not revive a lease already expired between
+            # control ticks, even if the next sensor read is slow.
+            if self.phase in ('forward','returning') and now-self.last_pulse<self.job['disconnect_timeout_s']:
+                self.last_pulse=max(now,self.last_pulse)
+            return self.public()
     def _owner(self,mission,owner):
         if not self.job or self.job['id']!=mission or self.job['owner']!=owner:raise ValueError('任务或控制端身份不匹配')
-    def cancel(self,mission,owner,now):
+    def cancel(self,mission,owner,now,retry_id=None):
         with self.lock:
             identity(mission);identity(owner)
             if self.job and self.job['id']==mission:
                 self._owner(mission,owner)
-                if self.phase not in ('completed','cancelled','failed'):self._stop('cancelled','操作者已取消任务',now)
+                if retry_id is not None:identity(retry_id)
+                if self.phase not in ('completed','cancelled','failed'):
+                    self._stop('cancelled','已请求取消，等待导航空闲与停稳反馈',now)
+                    if retry_id and retry_id!=self.job.get('stop_retry_id'):
+                        self.job['stop_retry_id']=retry_id
+                        if now-self.job['stop_started']>=STOP_WARNING_AFTER and self.pending is None:
+                            self.job.update(stop_attempts=0,stop_retry_at=now,stop_started=now)
+                        self._persist()
             else:
                 if len(self.revoked)>=10000:raise ValueError('撤销记录已满，请维护驻机服务')
                 self.revoked.add(mission);self._persist()
@@ -164,10 +188,16 @@ class ResidentMission:
         [finite(v) for v in frame['pose']];finite(frame['stamp'])
     def _stop(self,after,message,now):
         if self.phase=='stopping':
-            if after!='return':self.job['after_stop']=after;self.job['message']=message
+            if after!='return' and after!=self.job.get('after_stop'):
+                self.job.update(after_stop=after,message=message)
+                self._persist()
             return
         self.generation+=1;self.phase='stopping';self.pending=None;self.goal=None
-        self.job.update(after_stop=after,message=message,stop_started=now);self._persist()
+        self.job.pop('cancel_receipt',None)
+        self.job.pop('stop_retry_id',None)
+        self.job.update(after_stop=after,message=message,stop_started=now,stop_retry_at=now,
+                        stop_attempts=0,cancel_acknowledged=False)
+        self._persist()
     def _action(self,kind,**fields):
         action=dict(token=uuid.uuid4().hex,generation=self.generation,kind=kind,**fields)
         self.pending=action;return copy.deepcopy(action)
@@ -177,7 +207,9 @@ class ResidentMission:
         with self.lock:
             if not self.accepts(action):return False
             self.pending=None
-            if action['kind']=='cancel':self.job['cancel_receipt']=receipt
+            if action['kind']=='cancel':
+                self.job.update(cancel_receipt=receipt,stop_attempts=self.job['stop_attempts']+1,
+                                stop_retry_at=now+RETRY_INTERVAL)
             else:self.goal=dict(action['point'],receipt=receipt,sent=now)
             self._persist();return True
     def fail(self,message,now):
@@ -187,20 +219,30 @@ class ResidentMission:
         with self.lock:
             if not self.accepts(action):return
             self.pending=None
-            if action['kind']=='cancel':self.job['message']='停止发送未确认：'+message
+            if action['kind']=='cancel':
+                self.job.update(message='停止发送未确认：'+message,stop_attempts=self.job['stop_attempts']+1,
+                                stop_retry_at=now+RETRY_INTERVAL)
+                self._persist()
             else:self._stop('failed','目标发送结果未确认：'+message,now)
     def step(self,frame,now):
         now=finite(now)
         with self.lock:
             if not self.job or self.phase in TERMINAL:return None
             if self.phase=='stopping':
-                if 'cancel_receipt' not in self.job:
-                    return None if self.pending else self._action('cancel')
-                if frame.get('cancel_confirmed') is True and frame.get('still') is True:
+                received='cancel_receipt' in self.job
+                if received and frame.get('cancel_confirmed') is True and not self.job['cancel_acknowledged']:
+                    self.job.update(cancel_acknowledged=True,message='取消请求已确认，等待停稳反馈')
+                    self._persist()
+                # The production adapter independently checks post-request idle
+                # and motion. Older adapters supply only an explicit receipt.
+                idle=frame.get('idle_confirmed',self.job['cancel_acknowledged']) is True
+                if received and idle and frame.get('still') is True and not frame.get('external_task'):
                     self.job.pop('reconciliation_required',None)
                     after=self.job['after_stop'];self.job.pop('cancel_receipt',None)
                     if after=='return':
                         try:
+                            if now>=self.job['deadline'] or frame.get('manual_override'):
+                                raise ValueError('返程条件已变化，任务已停稳')
                             self._validate(frame,self.job['map'])
                             self.trace.add(frame['pose'],frame['stamp']);self.job['return_points']=self.trace.reverse(frame['pose'])
                         except ValueError as error:
@@ -211,7 +253,14 @@ class ResidentMission:
                         if after=='completed':self.job['message']='任务已完成，停车已确认'
                         elif after=='cancelled':self.job['message']='任务已取消，停车已确认'
                     self.pending=None;self._persist()
-                elif now-self.job['stop_started']>8:self.job['message']='停止状态尚未确认，请现场核对；不会继续下发目标'
+                elif (not self.pending and now>=self.job['stop_retry_at']
+                      and self.job['stop_attempts']<CANCEL_ATTEMPTS
+                      and (not self.job['cancel_acknowledged'] or frame.get('owned_active') is True)):
+                    # NativeMissionDriver rechecks ownership immediately before
+                    # sending each cancellation. Never resubmit a movement goal.
+                    return self._action('cancel')
+                elif now-self.job['stop_started']>=STOP_WARNING_AFTER:
+                    self.job['message']='停止尚未确认，请核对现场或重试结束任务'
                 return None
             try:
                 self._validate(frame,self.job['map'])
@@ -222,7 +271,7 @@ class ResidentMission:
             except ValueError as error:self._stop('failed',str(error),now);return self._action('cancel')
             if now-self.last_pulse>=self.job['disconnect_timeout_s'] and not self.job['lost_once']:
                 self.job['lost_once']=True;policy=self.job['disconnect_policy']
-                if policy in ('stop','return'):
+                if policy in ('stop','resident_stop','return'):
                     self._stop('return' if policy=='return' else 'cancelled',POLICIES[policy],now)
                     return self._action('cancel')
                 self.job['message']=POLICIES[policy];self._persist()

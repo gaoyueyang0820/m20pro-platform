@@ -15,6 +15,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from m20.map_formats import Files,map_name,pack_map,unpack_package,inspect_package,preview_pcd,digest
 from m20.map_catalog import MapCatalog,catalog_lock
+from m20.map_grid import grid_files, read_navigation_grid
 try:
     from .mapping_job import read_job,mapping_phase,request_identity,unowned_processes
 except ImportError:
@@ -101,26 +102,22 @@ class MapService:
                     disk=dict(total=usage.total,free=usage.free),demo=self.demo)
 
     def grid_files(self,name='active',grid_id=0):
-        if not isinstance(grid_id,int) or isinstance(grid_id,bool) or not 0<=grid_id<=999:raise ValueError('栅格编号无效')
         folder=self.path(name)
-        stem='occ_grid'+('_'+str(grid_id) if grid_id else '')
-        if grid_id==0 and not (folder/(stem+'.pgm')).is_file():stem='occ_grid_0'
-        return folder, folder/(stem+'.pgm'), folder/(stem+'.yaml')
+        return folder,*grid_files(folder,grid_id)
 
     def grid(self,name='active',grid_id=0):
-        folder,pgm,yaml_file=self.grid_files(name,grid_id)
-        yaml_bytes=yaml_file.read_bytes()
-        yaml=yaml_bytes.decode()
-        resolution=re.search(r'^resolution:\s*([\d.eE+-]+)',yaml,re.M)
-        origin=re.search(r'^origin:\s*\[([^\]]+)\]',yaml,re.M)
-        if not resolution or not origin:raise ValueError('地图配置缺少分辨率或原点')
-        if pgm.stat().st_size>12_000_000:raise ValueError('栅格超过 12 MB，请先降采样后编辑')
-        return dict(ok=True,name=MapCatalog(self.maps).labels().get(folder.name,folder.name),robot_map_name=folder.name,grid_id=grid_id,
-                    negate=int(re.search(r'^negate:\s*([01])',yaml,re.M)[1]) if re.search(r'^negate:\s*([01])',yaml,re.M) else 0,
-                    free_thresh=float(re.search(r'^free_thresh:\s*([\d.]+)',yaml,re.M)[1]) if re.search(r'^free_thresh:\s*([\d.]+)',yaml,re.M) else .196,
-                    occupied_thresh=float(re.search(r'^occupied_thresh:\s*([\d.]+)',yaml,re.M)[1]) if re.search(r'^occupied_thresh:\s*([\d.]+)',yaml,re.M) else .65,
-                    resolution=float(resolution.group(1)),origin=[float(x) for x in origin.group(1).split(',')],
-                    pgm=base64.b64encode(pgm.read_bytes()).decode(),yaml_sha256=hashlib.sha256(yaml_bytes).hexdigest(),active=folder==(self.maps/'active').resolve())
+        folder=self.path(name)
+        row,raw=read_navigation_grid(folder,grid_id)
+        return dict(row,ok=True,name=MapCatalog(self.maps).labels().get(folder.name,folder.name),
+                    pgm=base64.b64encode(raw).decode(),active=folder==(self.maps/'active').resolve(),
+                    grid_activation_protocol=1)
+
+    @staticmethod
+    def _apply_grid(folder, req):
+        row,_=read_navigation_grid(folder,req.get('grid_id',0))
+        if req.get('expected_grid_fingerprint',row['fingerprint'])!=row['fingerprint']:
+            raise ValueError('地图栅格版本已变化，未继续切换，请重新核对地图')
+        return row
 
     def privileged(self,action,req):
         payload=dict(action=action,**req)
@@ -225,12 +222,20 @@ class MapService:
             if review.is_file() and json.loads(review.read_text()).get('status')=='rejected':raise ValueError('这份候选已确认存在墙线冲突，请保留作诊断，不用于导航；请选择原图或重新生成的版本')
             if self.demo:
                 with catalog_lock(self.maps):
+                    if self.activation_context(folder.name)!=context:
+                        raise ValueError('地图版本或活动地图已变化，未继续切换')
+                    self._apply_grid(folder,req)
                     active=self.maps/'active'
-                    if active.is_symlink():active.unlink()
-                    elif active.exists():raise ValueError('active 必须为软链接')
-                    active.symlink_to(folder.name,target_is_directory=True)
+                    if active.exists() and not active.is_symlink():raise ValueError('active 必须为软链接')
+                    pending=self.maps/('.active-'+uuid.uuid4().hex)
+                    pending.symlink_to(folder.name,target_is_directory=True)
+                    try:pending.replace(active)
+                    finally:pending.unlink(missing_ok=True)
                 return dict(ok=True,name=folder.name,delivery='simulated',activation_context=context)
-            result=self.privileged('apply',dict(name=folder.name,expected_active=context['active'],expected_project_sha256=context['project_sha256']))
+            grid=self._apply_grid(folder,req)
+            result=self.privileged('apply',dict(name=folder.name,expected_active=context['active'],
+                expected_project_sha256=context['project_sha256'],grid_id=grid['grid_id'],
+                expected_grid_fingerprint=grid['fingerprint']))
             return dict(result,activation_context=context)
         if path=='/maps/build':
             action=req.get('action')

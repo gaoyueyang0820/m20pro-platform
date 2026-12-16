@@ -12,6 +12,7 @@ import threading
 from collections import OrderedDict
 import numpy as np
 from m20.motion_response import AXES
+from m20.obstacle_geometry import precise_bounds, validate_cells
 from m20.robot_geometry import CLEARANCE_HALF_LENGTH, CLEARANCE_HALF_WIDTH, BODY_HALF_LENGTH, BODY_HALF_WIDTH
 
 RES=.2
@@ -32,6 +33,7 @@ class LocalSurface:
         # Geometry only: pose, speed and command expiry are checked by callers.
         # A full content key also invalidates in-place point/bounds changes and
         # translated recovery previews, even if their source stamp is identical.
+        validate_cells(scan)
         try:
             key=(scan.get('geometry_version'),*(tuple(tuple(p) for p in scan.get(name,[]))
                   for name in ['floor','obstacles','measured_floor','obstacle_bounds']))
@@ -48,12 +50,11 @@ class LocalSurface:
 
     def __init__(self,scan):
         from m20.autonomy_core import supported_cells, disk
+        bounds=precise_bounds(scan)
         self.free=supported_cells(scan)|set(disk(.55))
         self.blocked={tuple(p) for p in scan['obstacles']}
-        try:bounds=np.asarray(scan.get('obstacle_bounds',[]),float).reshape(-1,4)
-        except (ValueError,TypeError):bounds=np.empty((0,4),float)
-        self.precise=scan.get('geometry_version')==2 and len(bounds)==len(scan['obstacles']) and np.isfinite(bounds).all() and bool(np.all(bounds[:,2:]>=bounds[:,:2]))
-        self.bounds=bounds.copy()
+        self.precise=bounds is not None
+        self.bounds=bounds if self.precise else np.empty((0,4),float)
         self.centers=(self.bounds[:,:2]+self.bounds[:,2:])/2
         self.halfsize=(self.bounds[:,2:]-self.bounds[:,:2])/2+.005
         if self.precise:self.free.update(tuple(p) for p in scan.get('measured_floor',[]))

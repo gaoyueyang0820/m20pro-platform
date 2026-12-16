@@ -4,7 +4,7 @@ function mapLearningSwitch(){
   <span class="learning-switch"><input type="checkbox" role="switch" id="map-learning-toggle"><span aria-hidden="true"></span></span></label>`;
 }
 function mapLearningVersions(){
- return `<section class="card learning-panel"><strong>行走地图更新</strong>
+ return `<section class="card learning-panel"><strong>行走中优化地图</strong>
   <div id="map-learning-message" role="status"></div>
   <div class="learning-metrics"><span id="map-learning-count"></span><span id="map-learning-base"></span>
    ${btn('保存地图更新','map-learning-generate','small','',true)}</div>
@@ -43,8 +43,12 @@ document.addEventListener('click',async e=>{const b=e.target.closest('[data-lear
 let goalPlan=null,goalPlanKey='',goalPlanBusy=false,goalPlanError='',goalPlanGeneration=0,goalSubmitting=false;
 let goalPlanDiagnostics=null;
 let goalPlanRequest=null,goalReplanning=false;
-function goalNavigationEngine(){return S.mode!=='demo'&&$('#route-navigation-engine')?.value==='gos'?'gos':'native';}
-function goalKey(){if(page!=='motion'||navIntent!=='goal'||points.length!==1)return '';return [mapId,points[0].x,points[0].y,$('#goal-yaw-mode')?.value,$('#goal-yaw')?.value,goalNavigationEngine()].join('|');}
+function goalNavigationEngine(){return $('#route-navigation-engine')?.value==='gos'?'gos':'native';}
+function goalKey(){
+ if(page!=='motion'||navIntent!=='goal'||points.length!==1)return '';
+ const point=points[0];if(point.yaw!=null&&!Number.isFinite(point.yaw))return '';
+ return [S.server_instance,S.connection_generation,mapId,point.x,point.y,point.yaw??'auto',goalNavigationEngine()].join('|');
+}
 function validGoalPlan(){return !!(goalKey()&&goalPlan&&goalKey()===goalPlanKey&&performance.now()-goalPlan.received<55000);}
 function invalidateGoalPlan(){
  goalPlanGeneration++;goalPlan=null;goalPlanKey='';goalPlanError='';goalPlanDiagnostics=null;$('#goal-plan-preview')?.remove();$('#goal-recovery-preview')?.remove();
@@ -57,7 +61,7 @@ async function refreshGoalPlan(){
  const key=goalKey();if(!key||goalPlanBusy||goalSubmitting)return;goalPlanBusy=true;goalPlanError='';goalPlanDiagnostics=null;goalPlan=null;goalPlanKey=key;const generation=++goalPlanGeneration;paintGoalPlan();drawMap();
  const request={controller:new AbortController(),timedOut:false};goalPlanRequest=request;
  request.timer=setTimeout(()=>{request.timedOut=true;request.controller.abort();},15000);
- try{const manual=$('#goal-yaw-mode')?.value==='manual',degrees=+($('#goal-yaw')?.value||0);const yaw=manual?(((degrees+180)%360+360)%360-180)*Math.PI/180:null;
+ try{const yaw=points[0].yaw??null;
   const r=await api('/api/nav/plan',{map_id:mapId,x:points[0].x,y:points[0].y,yaw,engine:goalNavigationEngine()},true,{signal:request.controller.signal});if(generation===goalPlanGeneration&&goalKey()===key)goalPlan={...r,received:performance.now()};
  }catch(err){if(generation===goalPlanGeneration&&goalKey()===key){goalPlanError=request.timedOut?'规划请求超时，请检查平台连接后点击“重新规划”':err.message;goalPlanDiagnostics=err.navigation||null;}}
  finally{clearTimeout(request.timer);if(goalPlanRequest===request){goalPlanRequest=null;goalPlanBusy=false;paintGoalPlan();drawMap();}}
@@ -131,4 +135,4 @@ const plannedDraw=drawMap;drawMap=function(){plannedDraw();$('#goal-plan-preview
  if(p.recovery?.required&&p.recovery.prefix?.length){const prefix=document.createElementNS('http://www.w3.org/2000/svg','polyline');prefix.id='goal-recovery-preview';prefix.setAttribute('points',p.recovery.prefix.map(v=>[(v.x-m.origin[0])/m.resolution,m.height-(v.y-m.origin[1])/m.resolution].join(',')).join(' '));prefix.setAttribute('fill','none');prefix.setAttribute('stroke','#c78b26');prefix.setAttribute('stroke-width','4');prefix.setAttribute('stroke-dasharray','5 3');prefix.setAttribute('pointer-events','none');svg.append(prefix);}
 };
 document.addEventListener('change',e=>{if(['goal-yaw','goal-yaw-mode','route-navigation-engine'].includes(e.target.id)){if($('#goal-yaw-field'))$('#goal-yaw-field').hidden=$('#goal-yaw-mode').value!=='manual';invalidateGoalPlan();paintGoalPlan();drawMap();}});
-setInterval(()=>{if(document.hidden||goalReplanning)return;const key=goalKey();if(key&&!goalPlanBusy&&(key!==goalPlanKey||goalPlan&&performance.now()-goalPlan.received>55000)&&!['running','cancelling'].includes(S?.nav?.status))refreshGoalPlan();},300);
+setInterval(()=>{if(document.hidden||goalReplanning||!robotReporting())return;const key=goalKey();if(key&&!goalPlanBusy&&(key!==goalPlanKey||goalPlan&&performance.now()-goalPlan.received>55000)&&!['running','cancelling'].includes(S?.nav?.status))refreshGoalPlan();},300);

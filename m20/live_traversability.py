@@ -10,6 +10,7 @@ import math
 import time
 from collections import deque
 import numpy as np
+from m20.obstacle_geometry import precise_bounds
 from m20.robot_geometry import BODY_HALF_LENGTH,BODY_HALF_WIDTH
 from m20.navigation_validation import poses_consistent
 
@@ -100,11 +101,8 @@ class LiveTraversability:
 
     @staticmethod
     def _precise_bounds(scan):
-        if scan.get('geometry_version')!=2:return None
-        try:boxes=np.asarray(scan.get('obstacle_bounds',[]),float).reshape(-1,4)
-        except (ValueError,TypeError):return None
-        if len(boxes)!=len(scan['obstacles']) or not np.isfinite(boxes).all() or not np.all(boxes[:,2:]>=boxes[:,:2]):return None
-        boxes=boxes.copy()
+        boxes=precise_bounds(scan)
+        if boxes is None:return None
         if len(boxes):boxes[:,:2]-=.005;boxes[:,2:]+=.005
         return boxes
 
@@ -143,8 +141,8 @@ class LiveTraversability:
 
     def _project_blocks(self,scan,pose,resolution):
         x,y,yaw=pose;c,s=math.cos(yaw),math.sin(yaw);cells=set();anchors=[]
-        boxes=scan.get('obstacle_bounds')
-        if not isinstance(boxes,list) or len(boxes)!=len(scan['obstacles']):
+        boxes=precise_bounds(scan)
+        if boxes is None:
             boxes=[[(qx-.5)*resolution,(qy-.5)*resolution,(qx+.5)*resolution,(qy+.5)*resolution] for qx,qy in scan['obstacles']]
         for box in boxes:
             if len(box)!=4 or not all(math.isfinite(float(v)) for v in box):continue

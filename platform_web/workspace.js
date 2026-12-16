@@ -6,13 +6,54 @@ function driveConsolePanels(){
  const layout=document.createElement('div');layout.innerHTML=originalMotionPage();
  const cards=[...layout.querySelectorAll('.card')];
  const take=title=>cards.find(c=>c.querySelector('h2')?.textContent.includes(title))?.outerHTML||'';
+ const network=`<span id="drive-network-signal" class="drive-network-signal" data-level="0" title="机器狗接入 Wi‑Fi 时在机身网卡测得的信号强度"><span class="drive-network-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span class="drive-network-reading">${S.mode==='demo'?'演示 · 无实测信号':'读取机器狗 Wi‑Fi…'}</span></span>`;
  return {
+  signal:network,
   lighting:take('照明与方向'),
   power:take('电源与充电')
  };
 }
 
 ui['drive-vision']=()=>navigate('vision');
+
+let driveNetworkPoll=null;
+const driveNetworkScope=()=>JSON.stringify([S?.server_instance,S?.connection_generation,S?.mode,S?.ip]);
+function stopDriveNetworkPoll(){
+ driveNetworkPoll?.controller?.abort();
+ driveNetworkPoll=null;
+}
+function paintDriveNetworkSignal(badge,status,dbm){
+ const valid=status==='wifi'&&Number.isInteger(dbm)&&dbm>=-127&&dbm<0;
+ badge.dataset.level=String(!valid?0:dbm>=-55?4:dbm>=-67?3:dbm>=-75?2:1);
+ badge.querySelector('.drive-network-reading').textContent=valid?`机器狗 Wi‑Fi −${-dbm} dBm`:
+  ({offline:'机器狗离线',disconnected:'机器狗未连接 Wi‑Fi',platform_offline:'平台连接中断',loading:'读取机器狗 Wi‑Fi…'}[status]||'机器狗 Wi‑Fi 信号不可用');
+}
+async function refreshDriveNetworkSignal(){
+ const badge=page==='motion'&&$('#drive-network-signal');
+ if(!badge||S?.mode!=='live'||document.hidden){stopDriveNetworkPoll();return;}
+ if(stateUnavailable||!S.online){
+  stopDriveNetworkPoll();
+  paintDriveNetworkSignal(badge,stateUnavailable?'platform_offline':'offline');
+  return;
+ }
+ const scope=driveNetworkScope();
+ if(driveNetworkPoll?.badge!==badge||driveNetworkPoll.scope!==scope){
+  stopDriveNetworkPoll();
+  paintDriveNetworkSignal(badge,'loading');
+  driveNetworkPoll={badge,scope,next:0,controller:null};
+ }
+ const poll=driveNetworkPoll,now=performance.now();
+ if(poll.controller||now<poll.next)return;
+ poll.next=now+5000;
+ const controller=poll.controller=new AbortController(),timer=setTimeout(()=>controller.abort(),3500);
+ let reading;
+ try{reading=await api('/api/network/signal',undefined,true,{signal:controller.signal});}catch{}
+ finally{clearTimeout(timer);poll.controller=null;}
+ if(poll!==driveNetworkPoll||!badge.isConnected||driveNetworkScope()!==scope||!S.online||stateUnavailable)return;
+ if(reading?.source!=='robot_aos')reading=null;
+ paintDriveNetworkSignal(badge,reading?.status,reading?.rssi_dbm);
+}
+document.addEventListener('visibilitychange',refreshDriveNetworkSignal);
 
 const cameraSessions=new Map();
 function cameraUnavailableReason(cam){
@@ -73,7 +114,8 @@ cameraOpen=function(cam){
     state.times=state.times.filter(t=>now-t<2000);state.times.push(now);
     image.dataset.fps=state.times.length>4&&now-state.times[0]>=500?((state.times.length-1)*1000/(now-state.times[0])).toFixed(1):'—';
     image.dataset.received=String(now);image.dataset.roundTrip=String(Math.round(now-started));
-    image.dataset.sourceAge=String(Math.max(0,Number(response.headers.get('X-Frame-Age')||0))*1000);
+    const age=response.headers.get('X-Frame-Age');
+    image.dataset.sourceAge=String(age&&Number.isFinite(+age)&&+age>=0?Number(age)*1000:Infinity);
     paintCameraStatus();
    }catch(e){
     if(pendingURL){URL.revokeObjectURL(pendingURL);pendingURL=null;}
@@ -106,7 +148,7 @@ function paintCameraStatus(){
   const received=Number(image.dataset.received||0),overlay=image.dataset.overlay==='true';
   const hasFrame=received>0&&image.naturalWidth>0;
   const age=hasFrame?performance.now()-received+Number(image.dataset.sourceAge||0):Infinity;
-  const unavailable=cameraUnavailableReason(cam),fresh=hasFrame&&age<1000&&!unavailable;if(fresh)live++;
+  const unavailable=cameraUnavailableReason(cam),fresh=hasFrame&&age>=0&&age<1000&&!unavailable;if(fresh)live++;
   image.classList.toggle('camera-stale',hasFrame&&!fresh);
   const placeholder=$('#placeholder-'+cam);if(placeholder)placeholder.hidden=hasFrame;
   const message=S.mode==='live'&&!S.online?'机器人未连接 · 等待开机或连接网络':unavailable|| (S.cameras?.available===false?'请安装视频依赖后重启平台':session.error||status?.error||'正在连接相机…');
@@ -126,7 +168,7 @@ function mapFlowStatus(){
  const name=page==='motion'?map?.robot_map_name:selectedRemote;
  const demo=S.mode==='demo';const active=demo?(!!map?.demo||!!name):mapLibrary.active===name;
  const synced=!!map?.verified_for_robot&&map.robot_ip===S.ip&&active;
- const localized=demo||active&&S.online&&S.pose.Location===0;
+ const localized=active&&localizationReady();
  const step=(n,title,detail,ok)=>`<div class="map-flow-step ${ok?'complete':''}"><span>${ok?'✓':n}</span><div><strong>${title}</strong><small>${esc(detail)}</small></div></div>`;
  return `<div class="map-flow">${step(1,demo?'演示地图':'机器人活动地图',demo?name||map?.name||mapLibrary.active:mapLibrary.active||'正在读取地图',active)}${step(2,'导航地图',demo?'演示地图':synced?'已同步':active?'开始时自动同步':'请显示机器人当前地图',demo||synced)}${step(3,'定位状态',demo?'演示位置':localized?'定位已就绪':active?'开始时自动恢复定位':'等待当前地图',localized)}<div class="map-flow-action">${demo||synced||page==='motion'&&active?'':btn(page==='motion'?'显示当前地图':'用于导航',page==='motion'?'goal-sync-active-map':'map-use-navigation','primary small')}</div></div>`;
 }
@@ -139,7 +181,8 @@ function navigationMapCanPrepare(map=selectedMap()){
 }
 function paintMapFlow(){
  if(!['maps','motion'].includes(page)||!$('#main .page-heading'))return;
- let el=$('#map-navigation-flow');if(!el){el=document.createElement('div');el.id='map-navigation-flow';$('#main .page-heading')?.after(el);}
+ // 驾驶页的三步流程条已由出发前就绪检查取代，不再插入。
+ let el=$('#map-navigation-flow');if(!el){if(page==='motion')return;el=document.createElement('div');el.id='map-navigation-flow';$('#main .page-heading')?.after(el);}
  const markup=mapFlowStatus();if(el._flowMarkup!==markup){el.innerHTML=markup;el._flowMarkup=markup;}
  if(page==='motion'){
   const ready=navigationMapCanPrepare(),start=$('[data-ui="start-nav"]');if(start){start.disabled=!ready||S.mapping||S.autonomy?.active||['running','cancelling'].includes(S.nav?.status);start.title=ready?'自动准备并执行巡检路线':'请显示机器人当前地图后设置路线';}
@@ -193,7 +236,7 @@ render=function(){
   loadMapLibrary().then(async()=>{
   if(page!=='motion'||scope!==navigationMapScope()||selectedBefore!==mapId)return;
   const current=selectedMap();
-  if(!mapLibrary.maps.some(m=>m.name===current?.robot_map_name)){
+  if(!points.length&&!routeId&&!mapLibrary.maps.some(m=>m.name===current?.robot_map_name)){
    const active=cachedMapFor(mapLibrary.active);if(active&&active.id!==mapId){points=[];routeId=null;if(typeof invalidateGoalPlan==='function')invalidateGoalPlan();mapId=active.id;render();return;}
   }
   if(navSyncOwner?.scope!==scope){navSyncBusy=false;navSyncOwner=null;}
@@ -208,8 +251,9 @@ render=function(){
  }
  paintMapFlow();
 };
-update=function(){workspaceUpdate();paintCameraStatus();paintMapFlow();};
+update=function(){workspaceUpdate();refreshDriveNetworkSignal();paintCameraStatus();paintMapFlow();};
 setInterval(()=>{
  if(document.hidden)return;
+ if(page==='motion')refreshDriveNetworkSignal();
  if(['maps','motion'].includes(page))loadMapLibrary().catch(()=>{});
 },5000);

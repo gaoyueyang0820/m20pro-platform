@@ -97,9 +97,8 @@ class PointRecoveryLifecycleTests(unittest.TestCase):
   from test_point_navigation_runtime import PointNavigationRuntimeTests
   self.ready=PointNavigationRuntimeTests.ready.__get__(self);clock=[300.]
   with patch('time.monotonic',side_effect=lambda:clock[0]),patch('time.sleep',side_effect=lambda dt:clock.__setitem__(0,clock[0]+dt)):
-   a=PointNavigationRuntimeTests.setup_live(self);self.ready(x=3.56,y=4.)
    grid=room(120,100);grid[:,40:42]=0
-   (a.store.path.parent/'maps'/(self.map['id']+'.pgm')).write_bytes(b'P5\n120 100\n255\n'+grid.tobytes())
+   a=PointNavigationRuntimeTests.setup_live(self,grid);self.ready(x=3.56,y=4.)
    truth=planner(grid)
    def fresh(mapping=False):
     clock[0]+=.2;self.ready(x=3.56,y=4.)
@@ -117,9 +116,9 @@ class PointRecoveryLifecycleTests(unittest.TestCase):
   self.ready=PointNavigationRuntimeTests.ready.__get__(self)
   clock=[200.];initial_time=clock[0];pose=np.array([3.56,4.,0.]);velocity=np.zeros(2);history=[];event=[None]
   with patch('time.monotonic',side_effect=lambda:clock[0]):
-   a=PointNavigationRuntimeTests.setup_live(self);self.ready(x=pose[0],y=pose[1])
-   grid=room(120,100);grid[:,40:42]=0;raw=b'P5\n120 100\n255\n'+grid.tobytes()
-   source=a.store.path.parent/'maps'/(self.map['id']+'.pgm');source.write_bytes(raw)
+   grid=room(120,100);grid[:,40:42]=0
+   a=PointNavigationRuntimeTests.setup_live(self,grid);self.ready(x=pose[0],y=pose[1])
+   source=a.store.path.parent/'maps'/(self.map['id']+'.pgm');raw=source.read_bytes()
    truth=planner(grid);scan,loc=scan_at(truth,pose,velocity,clock[0]);preview=plan_with_recovery(truth,list(pose),[2.05,4.],0.,scan,loc,True)
    # The execution phase must ignore this deliberately wrong preview prefix.
    preview['recovery']['prefix']=[dict(x=3.56,y=4.,yaw=0.),dict(x=3.96,y=4.,yaw=0.)]

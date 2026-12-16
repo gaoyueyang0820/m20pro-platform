@@ -15,6 +15,8 @@ import uuid
 from bridge.resident_mission import atomic
 from m20.navigation_disconnect import POLICIES,TERMINAL,identity as mission_identity,specification
 from m20.platform_core import age_of,rpc
+from m20.map_grid import decode_navigation_grid, grid_fingerprint
+from m20.waypoint_evidence import record_waypoint
 
 
 class ResidentNavigationClient:
@@ -33,7 +35,11 @@ class ResidentNavigationClient:
     def gos_busy(self):return self.busy() and self.ref.get('executor')=='gos'
     def preserve(self):return self.busy() and (self.gos_busy() or self.ref.get('policy')!='stop')
     def _save(self):
-        if self.ref:self.ref['nav']=copy.deepcopy(self.nav);atomic(self.path,self.ref)
+        if self.ref:
+            self.ref['nav']=copy.deepcopy(self.nav)
+            atomic(self.path,self.ref)
+            if self.nav.get('collection_run'):
+                self.app.collection_index.record(self.nav)
     def _endpoint(self,role='nos'):
         c=self.app.hub.connections;t=c.value['targets'].get(role,{})
         if not t.get('enabled'):raise ValueError('请先连接 '+role.upper()+' 服务')
@@ -50,7 +56,8 @@ class ResidentNavigationClient:
         gos=self._capabilities('gos')
         if gos.get('available') and nos.get('map_lease_protocol')!=1:
             gos=dict(gos,available=False,message='请更新 NOS 地图服务后使用 GOS 导航')
-        self.caps=dict(nos,gos=gos)
+        self.caps=dict(nos,gos=gos,native_stop_executor='desktop',
+                       resident_stop_available=bool(nos.get('available') and 'resident_stop' in nos.get('policies',[])))
         return self.caps
     def snapshot(self):
         return dict(protocol=1,active=self.busy(),mission=copy.deepcopy(self.ref.get('last',{})) if self.ref else None)
@@ -72,14 +79,20 @@ class ResidentNavigationClient:
         self._endpoint(executor);identity=self.robot_identity()
         if executor=='gos':self._endpoint('nos')
         source=app.store.path.parent/'maps'/(map_['id']+'.pgm')
-        fingerprint=hashlib.sha256(source.read_bytes()).hexdigest()
-        self.nav=nav;nav.update(engine='resident',executor=executor,phase='resident_starting',execution_state='preparing',
+        if not source.is_file():raise ValueError('缺少导航栅格，请重新同步')
+        raw=source.read_bytes()
+        fingerprint=hashlib.sha256(raw).hexdigest()
+        version=grid_fingerprint(map_,raw)
+        if any(value and value!=version for value in (route.get('fingerprint'),map_.get('fingerprint'))):
+            raise ValueError('路线、栅格和当前地图的版本不一致，请重新核对')
+        self.nav=nav;nav.update(engine='resident',executor=executor,stop_executor=executor,phase='resident_starting',execution_state='preparing',
                                message='正在检查 GOS 定位与地图' if executor=='gos' else '正在向机器人提交完整任务与断联策略')
         self.ref=dict(id=uuid.uuid4().hex,owner=uuid.uuid4().hex,robot_identity=identity,
-                      policy=policy,map=map_,fingerprint=fingerprint,
+                      policy=policy,map=map_,fingerprint=fingerprint,grid_version=version,
                       submitted=False,cancel=False,terminal=False,last={},executor=executor,
                       axis_quiet_until=axis_quiet_until,start_index=nav.get('index',0),
                       prior_station_results=copy.deepcopy(nav.get('station_results',[])))
+        nav.setdefault('run_id',self.ref['id'])
         if executor=='gos' and route.get('options', {}).get('collectors'):
             nav['collection_run']=dict(id=self.ref['id'], robot=hashlib.sha256(identity.encode()).hexdigest())
         try:self._save()
@@ -88,7 +101,8 @@ class ResidentNavigationClient:
         self.tick()
     def cancel(self,after='cancelled'):
         if not self.busy():return
-        self.ref['cancel']=True;self.ref['after_cancel']=after
+        # Retransmissions of the same request must not reset the onboard retry budget.
+        self.ref.update(cancel=True,after_cancel=after,retry_id=uuid.uuid4().hex)
         self.nav.update(status='cancelling',phase='resident_stopping',message='正在请求机器人结束驻机任务，停车尚待确认')
         self._save();self.wake.set();self.tick()
     def tick(self):
@@ -134,9 +148,10 @@ class ResidentNavigationClient:
                 if 'odom' in sensors and sensors['odom'] is None:
                     raise ValueError('GOS 未收到 /ODOM 地图定位，请检查 NOS 到 GOS 的定位数据连接')
         grid=self._request('/maps/grid',dict(name=map_['robot_map_name'],grid_id=map_.get('grid_id',0)))
+        grid=decode_navigation_grid(grid,map_['robot_map_name'],map_.get('grid_id',0))
         raw=base64.b64decode(grid['pgm'],validate=True)
-        if (grid.get('robot_map_name')!=map_['robot_map_name'] or hashlib.sha256(raw).hexdigest()!=ref['fingerprint']
-                or grid.get('resolution')!=map_['resolution'] or grid.get('origin')!=map_['origin']):
+        if (not grid['active'] or grid['fingerprint']!=ref['grid_version']
+                or hashlib.sha256(raw).hexdigest()!=ref['fingerprint']):
             raise ValueError('驻机任务地图内容或坐标系已变化，请重新同步规划')
         body=dict(id=ref['id'],owner=ref['owner'],disconnect_policy=ref['policy'],
                   points=copy.deepcopy(nav['route']['points']),
@@ -191,11 +206,14 @@ class ResidentNavigationClient:
         if gos and terminal:self._release_map()
         with self.app.lock:
             self.ref['last']=copy.deepcopy(row)
-            status=phase if terminal else 'cancelling' if self.ref['cancel'] else 'running'
+            status=phase if terminal else 'cancelling' if self.ref['cancel'] or phase in ('stopping','cancelling') else 'running'
             self.nav.update(status=status,phase='resident_'+str(phase),execution_state='resident',
                 index=row.get('completed',0),completed=row.get('completed',0),
                 progress=row.get('completed',0)/len(self.nav['route']['points']),message=row.get('message','机器人端任务状态已同步'),
                 resident_mission=copy.deepcopy(row))
+            self.nav.update(stop_confirmed=terminal,cancel_confirmed=terminal)
+            if status=='cancelling':
+                self.nav['execution_state']='stopping'
             if gos:
                 self.nav.update(executor='gos',phase=row.get('stage',phase),
                                 plan=row.get('plan') or self.nav.get('plan'),
@@ -204,32 +222,34 @@ class ResidentNavigationClient:
                 self.nav['station_results']=prior+row.get('station_results',[])
                 if self.nav.get('collection_run'):
                     self.nav['collection']=copy.deepcopy(row.get('collection', []))
+            for report in row.get('waypoint_reports') or []:
+                if isinstance(report,dict) and type(report.get('index')) is int and 0<=report['index']<len(self.nav['route']['points']):
+                    record_waypoint(self.nav,copy.deepcopy(report))
             if phase=='interrupted':
                 self.nav.update(status='cancelling',error='驻机服务曾中断，停车状态待核对')
                 if gos:self.ref['cancel']=True
             if terminal:
-                if gos and (phase=='completed' or self.nav.get('station_results') or self.nav.get('collection')):
+                if phase=='completed' or self.nav.get('station_results') or self.nav.get('collection_run'):
                     self.app._record_route_completion(self.nav)
-                elif phase=='completed':
-                    self.app._record_route_completion()
             self.ref['terminal']=terminal;self._save()
 
     def collection_page(self, run_id, offset):
         run_id=mission_identity(run_id)
+        if type(offset) is not int or offset < 0:raise ValueError('采集记录页码无效')
         with self.app.lock:
-            rows=[self.app.nav, *self.app.store.value['history']]
-            run=next((r['collection_run'] for r in rows
-                      if r.get('collection_run', {}).get('id')==run_id), None)
-            identity=self.robot_identity()
-            if run is None:
-                raise ValueError('采集任务记录不存在')
-            if run.get('local') is True:
-                from bridge.task_collection import collection_page
-                return collection_page(self.app.store.path.parent,run_id,offset)
-            if self.app.demo or not identity or run['robot']!=hashlib.sha256(identity.encode()).hexdigest():
-                raise ValueError('请连接执行该任务的机器人以读取采集记录')
-            base,token=self._endpoint('gos')
-        return rpc(base,'/missions/collection',dict(id=run_id,offset=offset),6,token)
+            identity=None if self.app.demo else self.robot_identity()
+            run=self.app.collection_index.resolve(run_id,identity)
+            if not run.get('local'):
+                context=self.app.hub.context()
+                base,token=self._endpoint('gos')
+        if run.get('local'):return self.app.collection_index.local_page(run_id,offset)
+        result=rpc(base,'/missions/collection',dict(id=run_id,offset=offset),6,token)
+        with self.app.lock:
+            if (not self.app.hub.same_context(context) or self.robot_identity()!=identity
+                    or self._endpoint('gos')!=(base,token) or result.get('run_id')!=run_id):
+                raise ValueError('机器人或任务记录已变化，未采用旧连接的数据')
+        return result
+
     def _run(self):
         reference=self.ref
         while not self.done.is_set() and self.ref is reference and self.busy():
@@ -238,7 +258,8 @@ class ResidentNavigationClient:
                 identity={k:self.ref[k] for k in ('id','owner')}
                 gos=self.ref.get('executor')=='gos'
                 if self.ref['cancel']:
-                    cancel=dict(identity,after=self.ref.get('after_cancel')) if gos else identity
+                    cancel=(dict(identity,after=self.ref.get('after_cancel')) if gos else
+                            dict(identity,retry_id=self.ref.get('retry_id')))
                     result=self._request('/missions/cancel',cancel)
                     if result.get('matched') is False and result.get('revoked') is True:
                         if gos:self._release_map()

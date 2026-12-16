@@ -193,6 +193,10 @@ class TrajectoryTests(unittest.TestCase):
         coarse=dict(floor=floor,obstacles=[(0,1)])
         self.assertFalse(LocalSurface(coarse).valid(0,0,0))
         precise=dict(coarse,geometry_version=2,obstacle_bounds=[[-.04,.29,.04,.31]])
+        # A single box crossing the .30 m cell boundary is invalid. The
+        # producer separates these same samples into two adjacent cells.
+        self.assertFalse(LocalSurface(precise).valid(0,0,0))
+        precise.update(obstacles=[(0,1),(0,2)],obstacle_bounds=[[-.04,.29,.04,.30],[-.04,.30,.04,.31]])
         self.assertTrue(LocalSurface(precise).valid(0,0,0))
         self.assertFalse(LocalSurface(precise).valid(0,.1,0))
 

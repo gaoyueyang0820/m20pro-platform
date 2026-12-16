@@ -20,7 +20,8 @@ function openPeoplePreview(){
     const r=await fetch('/api/people/frame?after='+state.sequence,{cache:'no-store',signal:state.controller.signal});if(!r.ok)throw Error((await r.json()).err||'等待统计画面');
     const blob=await r.blob();if(state.closed||!previewVisible(image))break;pending=URL.createObjectURL(blob);const decoded=new Image();decoded.src=pending;await decoded.decode();if(state.closed||!previewVisible(image))break;
     const old=state.url;state.url=pending;pending=null;image.src=state.url;image.hidden=false;if(old)URL.revokeObjectURL(old);
-    state.sequence=+r.headers.get('X-Frame-Sequence');state.received=performance.now();state.age=+r.headers.get('X-Frame-Age')||0;$('#people-placeholder')?.setAttribute('hidden','');
+    const age=r.headers.get('X-Frame-Age');
+    state.sequence=+r.headers.get('X-Frame-Sequence');state.received=performance.now();state.age=age&&Number.isFinite(+age)&&+age>=0?+age:Infinity;$('#people-placeholder')?.setAttribute('hidden','');
    }catch(e){if(pending){URL.revokeObjectURL(pending);pending=null;}if(state.closed)break;await new Promise(r=>setTimeout(r,300));}
    finally{clearTimeout(timer);if(pending)URL.revokeObjectURL(pending);}
   }
@@ -28,7 +29,8 @@ function openPeoplePreview(){
  })();
 }
 function paintPeople(){
- if(page!=='vision'||!$('#people-state'))return;const c=S.people_counts||{},enabled=!!c.enabled;
+ if(page!=='vision'||!$('#people-state'))return;const c={...S.people_counts},enabled=!!c.enabled;
+ if(typeof stateFresh==='function'&&!stateFresh())c.fresh=false;
  text('people-state',c.paused?'已暂停':c.fresh?'统计中':enabled?'等待画面':c.error?'需要处理':'未启动');
  text('people-current',c.fresh?c.current:'—');text('people-peak',c.peak??0);text('people-total',c.total_tracks??0);
  text('people-performance',`${c.fps||0} 统计帧/秒 · ${c.infer_ms||0} ms / 次 · YOLO12n + BoT-SORT`);

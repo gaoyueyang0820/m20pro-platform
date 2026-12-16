@@ -18,7 +18,9 @@ from m20.moving_obstacles import MovingObstacles
 from m20.navigation_detour import plan_local_detour
 from m20.navigation_validation import poses_consistent
 from m20.observation_errors import GroundObservationPending, ObservationSyncPending
-from m20.navigation_planner import GridPlanner
+from m20.navigation_planner import GridPlanner, GoalBlockedError, GoalSpaceError
+from m20.waypoint_evidence import (WaypointMismatch, planning_tolerance, requested_yaw,
+                                   waypoint_report, record_waypoint)
 from m20.platform_core import age_of
 from m20.start_recovery_runtime import plan_with_recovery, TranslationRecovery
 
@@ -27,13 +29,32 @@ class NavigationObservationPending(ValueError):
     """Keep the goal while stopped and waiting for a fresh paired observation."""
 
 
-def stationary_feedback(link, after=0.):
+def _stationary_stamp(link, after):
     record = link.record(1002, 4)
     motion = record.get('items', {}).get('MotionStatus', {})
-    return (age_of(record) < .5 and record.get('monotonic_at', 0.) > after
-            and all(isinstance(value, (int, float)) and abs(value) < limit for value, limit in
+    stamp = record.get('monotonic_at', 0.)
+    if (age_of(record) < .5 and stamp > after
+            and all(not isinstance(value,bool) and isinstance(value,(int,float)) and abs(value) < limit for value, limit in
                     ((motion.get(key), limit) for key, limit in
-                     [('LinearX', .08), ('LinearY', .08), ('OmegaZ', .12)])))
+                     [('LinearX', .08), ('LinearY', .08), ('OmegaZ', .12)]))):
+        return stamp
+    return None
+
+
+def stationary_feedback(link, after=0.):
+    return _stationary_stamp(link,after) is not None
+
+
+def station_pose(link, after):
+    record=link.record(1007,2)
+    located=record.get('items',{})
+    if (age_of(record)>=.65 or record.get('monotonic_at',0.)<=after or
+            located.get('Location')!=0):
+        raise WaypointMismatch('请等待航点停稳后的新鲜地图定位')
+    values=[located.get(k) for k in ('PosX','PosY','Yaw')]
+    if not all(not isinstance(v,bool) and isinstance(v,(int,float)) and math.isfinite(v) for v in values):
+        raise WaypointMismatch('航点实测位置或朝向无效')
+    return values
 
 
 def navigation_observation(link, scan, epoch):
@@ -61,12 +82,21 @@ def simulated_scan(planner,pose,stamp=None):
             q=(round(px/.2),round(py/.2))
             if not(0<=ix<planner.w and 0<=iy<planner.h):break
             if not planner.free[iy,ix]:
-                obstacles.add(q)
+                # A rotated map pixel can span several sensing cells. Split
+                # its conservative enclosing box at the same 20 cm boundaries
+                # as the real producer, keeping the full occupied extent.
                 wx,wy=planner.world(ix,iy);r=planner.res/2
-                corners=[(c*(wx+dx-pose[0])+s*(wy+dy-pose[1]),-s*(wx+dx-pose[0])+c*(wy+dy-pose[1])) for dx in [-r,r] for dy in [-r,r]]
-                box=[min(v[0] for v in corners),min(v[1] for v in corners),max(v[0] for v in corners),max(v[1] for v in corners)]
-                if q in bounds:box=[min(box[0],bounds[q][0]),min(box[1],bounds[q][1]),max(box[2],bounds[q][2]),max(box[3],bounds[q][3])]
-                bounds[q]=box;break
+                bx=c*(wx-pose[0])+s*(wy-pose[1]);by=-s*(wx-pose[0])+c*(wy-pose[1])
+                extent=r*(abs(c)+abs(s))
+                for a in range(math.floor((bx-extent)/.2+.5),math.ceil((bx+extent)/.2+.5)):
+                    for b in range(math.floor((by-extent)/.2+.5),math.ceil((by+extent)/.2+.5)):
+                        box=[max(bx-extent,(a-.5)*.2),max(by-extent,(b-.5)*.2),
+                             min(bx+extent,(a+.5)*.2),min(by+extent,(b+.5)*.2)]
+                        if box[2]<=box[0] or box[3]<=box[1]:continue
+                        cell=(a,b);old=bounds.get(cell)
+                        if old:box=[min(box[0],old[0]),min(box[1],old[1]),max(box[2],old[2]),max(box[3],old[3])]
+                        obstacles.add(cell);bounds[cell]=box
+                break
             floor.add(q)
     measured=list(floor);floor-=obstacles;obstacles=sorted(obstacles)
     return dict(pose=list(pose),floor=list(floor),obstacles=obstacles,obstacle_bounds=[bounds[q] for q in obstacles],geometry_version=2,measured_floor=measured,stamp=stamp or time.monotonic(),demo=True,age=0)
@@ -133,10 +163,15 @@ class PointNavigator:
         result = plan.get('result') or {}
         self.goal_intent = {key: copy.deepcopy(result.get(key)) for key in
                             ('goal', 'requested_goal', 'goal_adjustment')}
+        previous=getattr(self.app,'nav',{}) or {}
+        earlier=[]
+        if start_index and (previous.get('route') or {}).get('id')==route.get('id'):
+            earlier=[copy.deepcopy(r) for r in previous.get('waypoint_reports',[]) if r['index']<start_index]
         self.nav = dict(status='running', engine='platform', phase='preparing', execution_state='preparing',
+                        waypoint_reports=earlier,
                         route=route, index=start_index, completed=start_index,
                         progress=start_index / len(route['points']), started=time.time(), run_id=self.run_id,
-                        message='正在准备自主寻路', plan=plan.get('result'), replans=0)
+                        message='正在准备自主寻路', plan=copy.deepcopy(plan.get('result')), replans=0)
         self.app.nav = self.nav
         return self.run_id
 
@@ -167,7 +202,7 @@ class PointNavigator:
         elif app.link:still=stationary_feedback(app.link,self.stop_at)
         else:still=False
         if still:
-            self.nav.update(status=self.after_stop,phase=self.after_stop,execution_state=self.after_stop,cancel_confirmed=True)
+            self.nav.update(status=self.after_stop,phase=self.after_stop,execution_state=self.after_stop,cancel_confirmed=True,stop_confirmed=not app.demo)
             if self.after_stop=='completed':
                 count=len(self.nav['route']['points'])
                 self.nav.update(completed=count,index=count,progress=1.,message='已到达目标并观察到停车');app._record_route_completion()
@@ -194,46 +229,91 @@ class PointNavigator:
         return plan
 
     def _join_waypoints(self,planner,plan,index):
+        """Keep the requested pose for every leg, including a rejected next station."""
         points=self.nav['route']['points'];joined=copy.deepcopy(plan)
         dense=list(plan.get('dense_path') or plan['path']);goals={index:dict(plan['goal'])};covered=index
-        # Bound speculative look-ahead as a whole. A long patrol starts on
-        # its ready prefix and plans later legs when approaching them.
+        goals[index]['type']=points[index].get('type',1)
+        reports=[waypoint_report(index,points[index],goals[index])]
         deadline=time.monotonic()+.15
-        for following in range(index+1,len(points)):
-            budget=deadline-time.monotonic()
-            if budget<=0 or self._stops_at(covered):break
-            previous=goals[covered];point=points[following]
-            try:segment=planner.plan([previous['x'],previous['y'],previous.get('yaw') or 0.],
-                                     [point['x'],point['y']],point.get('yaw'),budget=budget,goal_tolerance=.65)
-            except ValueError:break
-            dense.extend((segment.get('dense_path') or segment['path'])[1:]);goals[following]=dict(segment['goal']);covered=following
-        joined.update(dense_path=dense,path=[dict(x=p['x'],y=p['y']) for p in dense],route_through=covered)
+        try:
+            for following in range(index+1,len(points)):
+                budget=deadline-time.monotonic()
+                if budget<=0 or self._stops_at(covered) or reports[-1]['status']!='planned':break
+                previous=goals[covered];point=points[following]
+                try:
+                    segment=planner.plan([previous['x'],previous['y'],previous.get('yaw') or 0.],
+                                         [point['x'],point['y']],requested_yaw(point),budget=budget,
+                                         goal_tolerance=planning_tolerance(point))
+                except (GoalBlockedError,GoalSpaceError) as exc:
+                    reports.append(waypoint_report(following,point,reason=str(exc)))
+                    break
+                except ValueError:break  # A short look-ahead budget can expire.
+                row=waypoint_report(following,point,segment['goal'])
+                reports.append(row)
+                if row['status']!='planned':break
+                dense.extend((segment.get('dense_path') or segment['path'])[1:])
+                goals[following]=dict(segment['goal'],type=point.get('type',1));covered=following
+                for key in ('goal','requested_goal','goal_adjustment'):
+                    joined[key]=copy.deepcopy(segment.get(key))
+        finally:
+            # Recovery and detours return to an already selected endpoint.
+            # Never let a speculative leg grant the next leg another offset.
+            planner.goal_tolerance=0.
+        joined.update(dense_path=dense,path=[dict(x=p['x'],y=p['y']) for p in dense],
+                      route_through=covered,waypoint_reports=reports,goal=goals[covered])
+        if covered>index:
+            joined['length_m']=round(sum(math.hypot(a['x']-b['x'],a['y']-b['y']) for a,b in zip(dense,dense[1:])),2)
+            joined['points']=[dict(goal,type=points[i].get('type',1)) for i,goal in goals.items()]
         return joined,goals,covered
 
-    def _stops_at(self, index):
-        route = self.nav['route']
-        return bool(route['points'][index].get('station_action') or
-                    getattr(self.app, 'station_action', None) and route.get('options', {}).get('pause_at_point'))
+    def _pause_at(self,index):
+        route=self.nav['route']
+        return (route['points'][index].get('type',1)==1 and
+                route.get('options',{}).get('pause_at_point') is True)
 
-    def _station(self, token, index, pose):
-        """Hold zero and observe stopped motion before calling a station action."""
-        point = self.nav['route']['points'][index]
-        self._drive(token, [0., 0., 0.], {})
-        began = time.monotonic()
-        self._update(token, phase='station_parking', execution_state='stopping', message='正在确认航点停稳')
-        while not self.app.demo and not stationary_feedback(self.app.link, began):
+    def _stops_at(self,index):
+        return bool(self.nav['route']['points'][index].get('station_action') or self._pause_at(index))
+
+    def _report(self,token,row):
+        with self.app.lock:
             self.check(token)
-            if time.monotonic() - began >= 3:
-                raise ValueError('未确认航点停稳')
+            record_waypoint(self.nav,row)
+        if row['status'] in ('out_of_tolerance','unreachable'):
+            raise WaypointMismatch('第 %d 个航点：%s'%(row['index']+1,row['reason']))
+
+    def _station(self,token,index,pose,planned=None):
+        """Require fresh, post-braking feedback before and throughout acquisition."""
+        point=self.nav['route']['points'][index]
+        planned=planned or point
+        self._drive(token,[0.,0.,0.],{})
+        began=time.monotonic()
+        self._update(token,phase='station_parking',execution_state='stopping',message='正在确认航点停稳')
+        stopped_at=None
+        def guard():
+            self.check(token)
+            actual=pose
+            if not self.app.demo:
+                if not stationary_feedback(self.app.link,began):
+                    raise WaypointMismatch('航点作业时机身尚未确认停稳')
+                actual=station_pose(self.app.link,stopped_at)
+            self._report(token,waypoint_report(index,point,planned,actual))
+            return actual
+        while True:
+            self.check(token)
+            if self.app.demo:break
+            stamp=_stationary_stamp(self.app.link,began)
+            if stamp is None:stopped_at=None
+            else:
+                stopped_at=stopped_at or stamp
+                try:station_pose(self.app.link,stopped_at)
+                except WaypointMismatch:pass
+                else:break
+            if time.monotonic()-began>=3:raise WaypointMismatch('未确认航点停稳或停稳后定位')
             time.sleep(.04)
-        self.check(token)
+        actual=guard()
         if point.get('station_action'):
-            def guard():
-                self.check(token)
-                if not self.app.demo and not stationary_feedback(self.app.link, began):
-                    raise ValueError('航点作业时机身停稳状态已变化')
-            self._update(token, phase='station_action', execution_state='inspecting', message='正在执行到点作业')
-            self.app.station_action(index, point['station_action'], pose, guard)
+            self._update(token,phase='station_action',execution_state='inspecting',message='正在执行到点作业')
+            self.app.station_action(index,point['station_action'],actual,guard)
 
     def _rejoin_live_route(self,planner,follower,scan,goal):
         pose=scan['pose']
@@ -257,14 +337,14 @@ class PointNavigator:
 
     def _prepare(self,token,map_):
         app=self.app;self.check(token)
+        if not app.demo:
+            build=app.hub.remote_maps('/maps/build/status',context=self.context,timeout=5);self.check(token)
+            if build.get('in_progress',True):raise ValueError('建图尚未结束，不能开始地图导航')
+        app.hub.verify_navigation_map(map_,self.nav['route'].get('fingerprint'),context=self.context)
+        self.check(token)
         if app.demo:
             with app.lock:app.basic.update(ControlUsageMode=0,Gait=0x3002,Sleep=0)
             return
-        build=app.hub.remote_maps('/maps/build/status',context=self.context,timeout=5);self.check(token)
-        if build.get('in_progress',True):raise ValueError('建图尚未结束，不能开始地图导航')
-        status=app.hub.remote_maps('/status',context=self.context,timeout=3);self.check(token)
-        if status.get('active')!=map_.get('robot_map_name'):raise ValueError('活动地图已变化，请重新同步规划')
-        if not map_.get('verified_for_robot') or map_.get('robot_ip')!=app.link.ip:raise ValueError('请先同步当前活动地图')
         self._prepare_motion(token)
 
     def _prepare_motion(self, token, *, require_location=True):
@@ -411,6 +491,11 @@ class PointNavigator:
             def install_path(new):
                 nonlocal covered,final_yaw,route_goals
                 joined,route_goals,covered=self._join_waypoints(planner,new,route_index)
+                with app.lock:
+                    self.check(token)
+                    self.nav['waypoint_reports']=[r for r in self.nav.get('waypoint_reports',[]) if r['index']<route_index]
+                    for row in joined['waypoint_reports']:
+                        self._report(token,row)
                 if covered==len(route['points'])-1 or self._stops_at(covered):follower.set_path(joined.get('dense_path') or joined['path'])
                 else:follower.set_path(joined.get('dense_path') or joined['path'],terminal=False)
                 final_yaw=route_goals[covered].get('yaw')
@@ -458,6 +543,9 @@ class PointNavigator:
                 if scan.get('stamp')==last_stamp:time.sleep(.025);continue
                 last_stamp=scan.get('stamp');pose=scan['pose']
                 while route_index<len(route['points'])-1 and not self._stops_at(route_index) and math.dist(pose[:2],[goal['x'],goal['y']])<.25:
+                    row=waypoint_report(route_index,route['points'][route_index],goal,pose)
+                    if row['status']!='reached' and math.dist(pose[:2],[goal['x'],goal['y']])>=.18:break
+                    self._report(token,row)
                     route_index+=1;goal=dict(route_goals.get(route_index,route['points'][route_index]));goal.setdefault('yaw',None)
                     self.goal_intent=dict(goal=dict(goal));initial=None
                     self._update(token,index=route_index,completed=route_index,message='已通过中间点，继续下一点',progress=route_index/len(route['points']))
@@ -600,12 +688,12 @@ class PointNavigator:
                 if result['state']=='arrived':
                     if local_follower is None or distance<.18 and (goal['yaw'] is None or abs(wrap(goal['yaw']-pose[2]))<.14):
                         if self._stops_at(route_index):
-                            self._station(token,route_index,pose)
+                            self._station(token,route_index,pose,goal)
                             if route_index<len(route['points'])-1:
                                 route_index+=1
                                 goal=dict(route['points'][route_index])
                                 self._update(token,index=route_index,completed=route_index,progress=route_index/len(route['points']))
-                                if route.get('options',{}).get('pause_at_point'):
+                                if self._pause_at(route_index-1):
                                     with app.lock:self.stop('paused','航点任务完成，等待继续')
                                     return
                                 self._update(token,phase='preparing',message='航点任务完成，正在规划下一段')
@@ -621,6 +709,8 @@ class PointNavigator:
                                 continue
                         if route_index<len(route['points'])-1:
                             request_local('正在连接下一段巡检路线',prefer_route=True);continue
+                        if not self._stops_at(route_index):
+                            self._report(token,waypoint_report(route_index,route['points'][route_index],goal,pose))
                         with app.lock:self.stop('completed','到达目标，正在确认停车')
                         return
                     local_tried.append((local_plan['goal']['x'],local_plan['goal']['y']))
@@ -654,7 +744,7 @@ class PointNavigator:
             with app.lock:
                 if self.current(token):
                     self.nav['error']=str(exc)
-                    after='failed' if self.nav.get('phase')=='station_action' else 'paused'
+                    after='failed' if self.nav.get('phase')=='station_action' and not isinstance(exc,WaypointMismatch) else 'paused'
                     self.stop(after,str(exc))
         finally:
             if pump is not None:
@@ -689,13 +779,16 @@ class PointNavigator:
                 continue
             with planner.planning_snapshot():
                 try:
-                    return planner.plan(scan['pose'], [goal['x'], goal['y']], goal['yaw'], goal_tolerance=.65)
+                    return planner.plan(scan['pose'], [goal['x'], goal['y']], requested_yaw(goal),
+                                        goal_tolerance=planning_tolerance(goal))
                 except ValueError as error:
                     if (surface.get('state') in ('waiting_evidence','projection_unconfirmed')
                             and len(seen)<3 and time.monotonic()<deadline):
                         time.sleep(.04)
                         continue
-                    return plan_with_recovery(planner, scan['pose'], [goal['x'], goal['y']], goal['yaw'],
+                    if isinstance(error,(GoalBlockedError,GoalSpaceError)) and goal.get('station_action'):
+                        self._report(token,waypoint_report(self.nav['index'],goal,reason=str(error)))
+                    return plan_with_recovery(planner, scan['pose'], [goal['x'], goal['y']], requested_yaw(goal),
                                               projected, localization, True, standard_error=error)
 
     def _map_pose_valid(self,x,y,yaw):

@@ -5,6 +5,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import struct
@@ -365,7 +366,7 @@ TASKS = {'rough': 'Rough-Deeprobotics-M20-v0', 'flat': 'Flat-Deeprobotics-M20-v0
 
 class Training:
     """Managed argv-only worker. A remote instance runs on the NVIDIA workstation."""
-    def __init__(self, demo=False, root=None, python=None):
+    def __init__(self, demo=False, root=None, python=None, output=None, workspace_lock=None):
         self.demo = demo
         self.root = Path(root or os.environ.get('M20_TRAIN_ROOT',
                               ROOT.parent / 'M20Pro代码学习/sources/rl_training')).resolve()
@@ -373,7 +374,57 @@ class Training:
         self.jobs = []
         self.lock = threading.RLock()
         self.processes = {}
-        self.output = ROOT / 'data/training'
+        self.output = Path(output or Path(os.environ.get('M20_DATA_DIR', ROOT / 'data')) / 'training').resolve()
+        self.workspace_lock = workspace_lock
+        self.workers = {}
+        self.closed = False
+        if output is not None:
+            self._restore()
+
+    def _restore(self):
+        # The owning platform or workstation holds the workspace lock. Never
+        # execute commands, use PIDs, or write paths from historical JSON.
+        for record in self.output.glob('*/job.json'):
+            job_id = record.parent.name
+            if not re.fullmatch('[0-9a-f]{10}', job_id) or record.parent.is_symlink() or record.is_symlink():
+                continue
+            try:
+                job = json.loads(record.read_text(encoding='utf-8'))
+                if (not isinstance(job, dict) or job.get('id') != job_id or job.get('demo') is not self.demo
+                        or not isinstance(job.get('started'), (int, float)) or not math.isfinite(job['started'])
+                        or not isinstance(job.get('config'), dict) or not isinstance(job.get('logs'), list)):
+                    continue
+                job['output'] = str(record.parent)
+                if job.get('status') in ('running', 'stopping'):
+                    job.update(status='failed', error='上次训练服务中断，任务未自动续跑', ended=time.time())
+                    self._persist(job)
+                self.jobs.append(job)
+            except (OSError, ValueError, OverflowError):
+                continue
+        self.jobs.sort(key=lambda j: j['started'], reverse=True)
+        del self.jobs[20:]
+
+    @staticmethod
+    def _persist(job):
+        record = Path(job['output']) / 'job.json'
+        pending = record.with_suffix('.tmp')
+        pending.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding='utf-8')
+        pending.replace(record)
+
+    def _finish(self, job, state, error=None):
+        with self.lock:
+            self.processes.pop(job['id'], None)
+            self.workers.pop(job['id'], None)
+            if job['status'] == 'stopping' and state == 'completed':
+                state = 'stopped'
+            job.update(status=state, ended=time.time())
+            if error:
+                job['error'] = str(error)[:1200]
+                job['logs'].append('任务失败：' + job['error'])
+            try:
+                self._persist(job)
+            except OSError:
+                job['persistence_error'] = '无法保存训练任务的最终记录，请检查工作区权限与可用空间'
 
     def config(self, req):
         task = req.get('task', 'rough')
@@ -388,8 +439,10 @@ class Training:
         checkpoint = str(req.get('checkpoint', ''))
         if kind != 'train':
             p = (self.root / checkpoint).resolve()
-            if self.root not in p.parents or p.suffix != '.pt':
-                raise ValueError('检查点必须位于训练工程目录内，且为 .pt 文件')
+            managed = (not self.demo and self.output in p.parents and
+                       re.fullmatch(r'[0-9a-f]{10}/logs/rsl_rl/.+\.pt', p.relative_to(self.output).as_posix()))
+            if not (self.root in p.parents or managed) or p.suffix != '.pt':
+                raise ValueError('检查点必须位于训练工程或本工作区训练日志目录内，且为 .pt 文件')
             cfg['checkpoint'] = str(p)
         script = self.root / 'scripts/reinforcement_learning/rsl_rl' / ('play.py' if kind == 'play' else 'train.py')
         argv = [self.python, '-u', str(script), '--task', TASKS[task], '--num_envs', str(cfg['envs']), '--seed', str(cfg['seed']), '--headless']
@@ -410,7 +463,9 @@ class Training:
     def start(self, req):
         cfg, argv = self.config(req)
         with self.lock:
-            if any(j['status'] in ['running', 'stopping'] for j in self.jobs):
+            if self.closed:
+                raise ValueError('训练服务正在关闭')
+            if self.workers:
                 raise ValueError('已有任务运行中，请先停止或等待完成')
             if not self.demo:
                 if not Path(argv[2]).is_file():
@@ -419,100 +474,170 @@ class Training:
                     raise ValueError('检查点不存在')
             job_id = uuid.uuid4().hex[:10]
             out = self.output / job_id
-            out.mkdir(parents=True, exist_ok=True)
             if cfg['kind'] == 'export':
                 argv[argv.index('OUTPUT')] = str(out / 'policy.onnx')
+            elif cfg['kind'] == 'play' and not self.demo:
+                # The vendor player writes exported/ alongside its checkpoint.
+                argv[argv.index('--checkpoint') + 1] = str(out / 'input.pt')
             job = dict(id=job_id, config=cfg, argv=argv, command=shlex.join(argv), status='running',
                        started=time.time(), iteration=0, reward=None, metrics=[], logs=[],
                        demo=self.demo, output=str(out))
-            (out / 'job.json').write_text(json.dumps(job, ensure_ascii=False, indent=2))
+            try:
+                out.mkdir(parents=True)
+            except OSError as exc:
+                raise ValueError('无法创建训练任务目录，请检查工作区权限与可用空间') from exc
             self.jobs.insert(0, job)
-            threading.Thread(target=self._run, args=(job,), daemon=True).start()
+            del self.jobs[20:]
+            try:
+                self._persist(job)
+                cancel = threading.Event()
+                worker = threading.Thread(target=self._run, args=(job, cancel), daemon=True)
+                self.workers[job_id] = (worker, cancel)
+                worker.start()
+            except Exception as exc:
+                self._finish(job, 'failed', '训练任务未能启动：' + str(exc))
+                raise ValueError(job['error']) from exc
             return copy.deepcopy(job)
 
     def _log(self, job, line):
+        text = re.sub(r'\x1b\[[0-9;]*m', '', line).rstrip()
+        iteration = re.search(r'Learning iteration\s+(\d+)', text, re.I)
+        reward = re.search(r'Mean (?:total )?reward:\s*(-?\d+(?:\.\d+)?)', text, re.I)
         with self.lock:
-            job['logs'].append(line)
+            job['logs'].append(text)
             del job['logs'][:-200]
-        with (Path(job['output']) / 'console.log').open('a') as f:
-            f.write(line + '\n')
+            if iteration:
+                job['iteration'] = int(iteration.group(1))
+            if reward:
+                job['reward'] = float(reward.group(1))
+                job['metrics'].append(dict(step=job['iteration'], reward=job['reward']))
+                del job['metrics'][:-1000]
 
-    def _run(self, job):
+    def _demo(self, job, cancel):
+        count = min(job['config']['iterations'], 60)
+        with (Path(job['output']) / 'console.log').open('a', encoding='utf-8') as log:
+            def report(text):
+                print(text, file=log, flush=True)
+                self._log(job, text)
+            report('[演示] 合成训练曲线，仅用于验证任务界面，不代表策略效果')
+            for step in range(1, count + 1):
+                if cancel.wait(.35):
+                    return
+                iteration = round(step / count * job['config']['iterations'])
+                reward = round(18 * (1 - math.exp(-step / 20)) + math.sin(step) * .3, 3)
+                report('Learning iteration %s | Mean reward: %s' % (iteration, reward))
+
+    @staticmethod
+    def _terminate(proc):
+        # Only the owning worker signals and reaps its own process. Never use
+        # a persisted PID, or launch another thread just to finish a stop.
+        if proc.poll() is None:
+            try:
+                if os.name == 'nt':
+                    proc.terminate()
+                else:
+                    os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
         try:
-            if self.demo:
-                self._log(job, '[演示] 合成训练曲线，仅用于验证任务界面，不代表策略效果')
-                count = min(job['config']['iterations'], 60)
-                for step in range(1, count + 1):
-                    time.sleep(.35)
-                    with self.lock:
-                        if job['status'] != 'running':
-                            job['status'] = 'stopped'
-                            return
-                        job['iteration'] = round(step / count * job['config']['iterations'])
-                        job['reward'] = round(18 * (1 - math.exp(-step / 20)) + math.sin(step) * .3, 3)
-                        job['metrics'].append(dict(step=job['iteration'], reward=job['reward']))
-                    self._log(job, 'Learning iteration %s | Mean reward: %s' % (job['iteration'], job['reward']))
-                job['status'] = 'completed'
-            else:
-                env = os.environ.copy()
-                env['PYTHONUNBUFFERED'] = '1'
-                # Training never inherits control-plane secrets it does not use.
-                for key in ['M20_BRIDGE_TOKEN', 'M20_API_TOKEN']:
-                    env.pop(key, None)
-                proc = subprocess.Popen(job['argv'], cwd=str(self.root), env=env, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, text=True, start_new_session=os.name != 'nt')
+            return proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            try:
+                if os.name == 'nt':
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            return proc.wait()
+
+    def _workstation(self, job, cancel):
+        out = Path(job['output'])
+        if job['config']['kind'] == 'play':
+            shutil.copyfile(job['config']['checkpoint'], out / 'input.pt')
+        if cancel.is_set():
+            return
+        env = os.environ.copy()
+        env['PYTHONUNBUFFERED'] = '1'
+        for key in ('M20_BRIDGE_TOKEN', 'M20_API_TOKEN', 'TYPESAFE_API_KEY'):
+            env.pop(key, None)
+        options = {}
+        if os.name != 'nt' and self.workspace_lock is not None:
+            # On a supervisor crash, refuse a second owner while the child
+            # still holds this workspace. No stale PID recovery is needed.
+            options['pass_fds'] = (self.workspace_lock.fileno(),)
+        path = out / 'console.log'
+        # A pipe iterator can block forever on a silent child. Tail a regular
+        # file while waiting with a deadline so cancellation always gets a turn.
+        with path.open('ab') as log, path.open(encoding='utf-8', errors='replace') as reader:
+            proc = subprocess.Popen(job['argv'], cwd=str(out), env=env, stdout=log, stdin=subprocess.DEVNULL,
+                                    stderr=subprocess.STDOUT, start_new_session=os.name != 'nt', **options)
+            with self.lock:
+                self.processes[job['id']] = proc
+            try:
+                code = None
+                while code is None:
+                    if cancel.is_set():
+                        code = self._terminate(proc)
+                    else:
+                        try:
+                            code = proc.wait(timeout=.1)
+                        except subprocess.TimeoutExpired:
+                            pass
+                    for _ in range(256):
+                        line = reader.readline(16384)
+                        if not line:
+                            break
+                        self._log(job, line)
+                for line in iter(lambda: reader.readline(16384), ''):
+                    self._log(job, line)
                 with self.lock:
-                    self.processes[job['id']] = proc
-                    if job['status'] == 'stopping':
-                        proc.terminate()
-                for line in proc.stdout:
-                    text = re.sub(r'\x1b\[[0-9;]*m', '', line).rstrip()
-                    self._log(job, text)
-                    iteration = re.search(r'Learning iteration\s+(\d+)', text, re.I)
-                    reward = re.search(r'Mean (?:total )?reward:\s*(-?[\d.]+)', text, re.I)
-                    with self.lock:
-                        if iteration:
-                            job['iteration'] = int(iteration.group(1))
-                        if reward:
-                            job['reward'] = float(reward.group(1))
-                            job['metrics'].append(dict(step=job['iteration'], reward=job['reward']))
-                            del job['metrics'][:-1000]
-                code = proc.wait()
-                job['exit_code'] = code
-                job['status'] = 'stopped' if job['status'] == 'stopping' else 'completed' if code == 0 else 'failed'
+                    job['exit_code'] = code
+                if not cancel.is_set():
+                    if code != 0:
+                        raise ValueError('训练进程退出码为 %s' % code)
+                    if job['config']['kind'] == 'export':
+                        policy = out / 'policy.onnx'
+                        if not policy.is_file() or not policy.stat().st_size:
+                            raise ValueError('导出进程已结束，但未生成有效的 policy.onnx 文件')
+            finally:
+                if proc.poll() is None:
+                    self._terminate(proc)
+
+    def _run(self, job, cancel):
+        try:
+            if not cancel.is_set():
+                if self.demo:
+                    self._demo(job, cancel)
+                else:
+                    self._workstation(job, cancel)
         except Exception as exc:
-            self._log(job, '任务失败: ' + str(exc))
-            job['status'] = 'failed'
-        finally:
-            job['ended'] = time.time()
-            (Path(job['output']) / 'job.json').write_text(json.dumps(job, ensure_ascii=False, indent=2))
+            self._finish(job, 'failed', exc)
+        else:
+            self._finish(job, 'stopped' if cancel.is_set() else 'completed')
 
     def stop(self, job_id):
         with self.lock:
             job = next((j for j in self.jobs if j['id'] == job_id), None)
             if not job:
                 raise ValueError('任务不存在')
-            if job['status'] != 'running':
-                return dict(ok=True)
-            job['status'] = 'stopping'
-            proc = self.processes.get(job_id)
-            if proc:
-                if os.name == 'nt':
-                    proc.terminate()
-                else:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                threading.Thread(target=self._finish_stop, args=(proc,), daemon=True).start()
+            if job['status'] == 'running':
+                job['status'] = 'stopping'
+                self.workers[job_id][1].set()
+                try:
+                    self._persist(job)
+                except OSError:
+                    job['persistence_error'] = '无法保存停止请求，仍将结束训练'
             return dict(ok=True)
 
-    @staticmethod
-    def _finish_stop(proc):
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            if os.name == 'nt':
-                proc.kill()
-            else:
-                os.killpg(proc.pid, signal.SIGKILL)
+    def close(self):
+        with self.lock:
+            self.closed = True
+            workers = list(self.workers.items())
+            for job_id, _ in workers:
+                self.stop(job_id)
+        for _, (worker, _) in workers:
+            worker.join()
 
     def status(self):
         with self.lock:
@@ -520,12 +645,21 @@ class Training:
                         root=str(self.root), python=self.python)
 
     def checkpoints(self):
+        if self.demo:
+            return []
         result = []
-        log_dir = self.root / 'logs/rsl_rl'
-        if log_dir.is_dir():
-            for p in log_dir.glob('**/model_*.pt'):
-                result.append(dict(path=str(p.relative_to(self.root)), size=p.stat().st_size,
-                                   modified=p.stat().st_mtime))
+        # New jobs use their isolated working directory. Preserve access to
+        # existing vendor checkpoints without moving the original files.
+        for directory, pattern in ((self.output, '*/logs/rsl_rl/**/model_*.pt'),
+                                   (self.root, 'logs/rsl_rl/**/model_*.pt')):
+            for p in directory.glob(pattern):
+                if not p.is_file() or directory not in p.resolve().parents:
+                    continue
+                name = str(p if directory == self.output else p.relative_to(self.root))
+                stat = p.stat()
+                result.append(dict(path=name, size=stat.st_size, modified=stat.st_mtime))
                 if len(result) >= 500:
                     break
+            if len(result) >= 500:
+                break
         return sorted(result, key=lambda x: x['modified'], reverse=True)

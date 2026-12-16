@@ -75,16 +75,53 @@ function paintAutoMapOptions(){
  text('auto-map-help',autoMapHelp(kind,scope?.value));
 }
 function autoExplorePanel(mapKind){
- return `<span class="eyebrow">EXPLORE & MAP</span><h2>设定探索与建图任务</h2><p class="help">按“建图方式 → 探索范围 → 探索参数”完成配置，核对执行方式预览后开始探索。任务运行中可暂停或手动接管；暂停后可继续，结束后保存或放弃本轮采集。</p>
- <div class="auto-config"><label class="field">建图方式<select id="auto-map-kind"><option value="new" ${mapKind==='new'?'selected':''}>新建地图</option><option value="extend" ${mapKind==='extend'?'selected':''}>更新当前地图（补扫＋优化）</option><option value="continue" ${mapKind==='continue'?'selected':''}>继续正在采集的地图</option></select></label>
- <p class="help">新建地图从当前位置向外探索并保存为独立地图；更新当前地图在活动地图上补扫并融合新版本；继续采集续接正在进行的采集。</p>
- <label class="field" id="auto-scope-field" ${mapKind==='extend'?'':'hidden'}>探索范围<select id="auto-scope"><option value="map">按地图范围</option><option value="radius">指定半径</option></select></label>
- <p class="help">探索范围只用于“更新当前地图”：按地图范围沿活动地图向外扩展，指定半径则在设定距离内探索；新建与继续采集按指定半径执行。</p>
- <div class="section-gap"><h4 class="field-heading">探索参数</h4><div class="form-grid">${field('探索半径 / 米','auto-radius',6,'number')}${field('本轮时长 / 分钟','auto-minutes',5,'number')}${field('前进幅度 / %','auto-forward',35,'number')}${field('转向幅度 / %','auto-yaw',70,'number')}</div><p class="help">探索半径限定本次探索距离；本轮时长到时停止采集；前进与转向幅度限制单步运动量。</p></div>
- <div class="section-gap"><h4 class="field-heading">执行方式预览</h4><p class="help" id="auto-map-help">${autoMapHelp(mapKind,mapKind==='extend'?'map':'radius')}</p></div></div>
+ const a=S.autonomy||{},running=!!S.mapping,finished=autoSessionFinished(a);
+ const hasResult=a.state==='completed'&&a.result_maps?.length>0;
+ // 三个阶段：未开始 → 采集中 → 已保存。每阶段只展示当前需要的控件。
+ const phase=running?'collecting':finished?'saved':'setup';
+ return `<ol class="auto-steps" aria-label="建图阶段">
+  <li class="${phase==='setup'?'current':phase==='collecting'||phase==='saved'?'done':''}"><span>1</span>设定范围</li>
+  <li class="${phase==='collecting'?'current':phase==='saved'?'done':''}"><span>2</span>探索采集</li>
+  <li class="${phase==='saved'?'current':''}"><span>3</span>保存并启用</li>
+ </ol>
+ ${phase==='setup'?`
+ <div class="auto-config">
+  <label class="field">建图方式<select id="auto-map-kind"><option value="new" ${mapKind==='new'?'selected':''}>新建地图</option><option value="extend" ${mapKind==='extend'?'selected':''}>更新当前地图（补扫＋优化）</option><option value="continue" ${mapKind==='continue'?'selected':''}>继续正在采集的地图</option></select></label>
+  <label class="field" id="auto-scope-field" ${mapKind==='extend'?'':'hidden'}>探索范围<select id="auto-scope"><option value="map">按地图范围</option><option value="radius">指定半径</option></select></label>
+  <p class="help" id="auto-map-help">${autoMapHelp(mapKind,mapKind==='extend'?'map':'radius')}</p>
+  <details class="route-advanced" id="auto-params">
+   <summary>探索参数</summary>
+   <div class="form-grid">${field('探索半径 / 米','auto-radius',6,'number')}${field('本轮时长 / 分钟','auto-minutes',5,'number')}${field('前进幅度 / %','auto-forward',35,'number')}${field('转向幅度 / %','auto-yaw',70,'number')}</div>
+  </details>
+ </div>
  <div class="auto-actions">${btn('开始探索','auto-start','primary','play')}${btn('自动恢复定位','auto-relocalize','small','refresh')}</div>
- <p class="help">实机定位未恢复时，先执行自动恢复定位；开始后本轮采集在电脑后台运行，切换页面不会结束任务。</p>
- <div class="section-gap"><h4 class="field-heading">本轮采集</h4><p class="help">任务运行中可在页面上方暂停移动或手动接管。暂停后继续本轮采集；结束并保存生成本轮地图结果，结束并放弃不保留本轮更新。</p><div class="auto-actions"><button type="button" class="btn primary small" data-ui="auto-resume" hidden>继续探索</button>${btn('结束并保存','auto-save','small','check')}<button type="button" class="btn small danger" data-ui="auto-discard" hidden>结束并放弃</button></div><p class="help">保存完成后到地图库核对并启用新版本；放弃本轮不会删除原地图。</p></div>`;
+ `:''}
+ ${phase==='collecting'?`
+ <div class="auto-actions">${btn('结束并保存','auto-save','primary','check')}${btn('暂停移动','auto-stop','','stop')}${btn('手动接管','auto-manual','','motion')}</div>
+ <p class="help">采集在电脑后台运行，切换页面不会中断。结束后保存本轮结果。</p>
+ `:''}
+ ${phase==='saved'?`
+ <div class="auto-saved">
+  <strong>${a.state==='discarded'?'已放弃本轮更新':hasResult?'本轮地图已保存':'本轮采集已结束'}</strong>
+  <p class="help">${esc(a.message||'请核对地图库和定位状态。')}</p>
+  <div class="auto-actions">${hasResult?btn('设为导航地图','auto-use-map','primary','navigation'):''}${btn('打开地图库','auto-open-maps','','maps')}</div>
+ </div>
+ `:''}`;
+}
+// 手动遥控建图：操作员用方向键走位，可多圈补扫、回到旧区域形成回环。
+// 与自动探索的区别是路径完全由人决定，适合补全自动探索覆盖不到的角落。
+function autoManualPanel(){
+ const mapping=!!S.mapping;
+ const dpad=`<div class="mapping-dpad"><button data-velocity="0,0,1" aria-label="建图左转">↶</button><button data-velocity="1,0,0" aria-label="建图前进">↑</button><button data-velocity="0,-1,0" aria-label="建图右转">↷</button><button data-velocity="0,1,0" aria-label="建图左移">←</button><button class="center" data-action="stop">停止</button><button data-velocity="0,-1,0" aria-label="建图右移">→</button><span></span><button data-velocity="-1,0,0" aria-label="建图后退">↓</button><span></span></div>`;
+ return `<div class="auto-config">
+  ${field('新地图名称','hub-map-name','m20-map')}
+  <div class="range-label"><label for="motion-speed">遥控幅度</label><b id="speed-label">0.50</b></div>
+  <input id="motion-speed" class="range" type="range" min="0.05" max="0.7" step="0.05" value="0.5">
+  ${dpad}
+  <p class="help">开始后按住方向键走位，松开即停。可多圈补扫、回到旧区域形成回环。</p>
+ </div>
+ <div class="auto-actions">${btn('开始建图','hub-mapping-start','primary','play')}${btn('停止并保存','hub-mapping-stop','','stop')}</div>
+ ${mapping?'<p class="help">采集进行中。完成后点「停止并保存」，再到地图页启用新地图。</p>':''}`;
 }
 function autoFollowPanel(){
  return `<span class="eyebrow">PERSON FOLLOWING</span><h2>人员识别与跟随</h2><p class="help">开启人员识别后，在画面中选择跟随目标。人员需全身进入画面，在期望间距站定后再选择；目标丢失或多人交叉时自动停车。</p>
@@ -94,13 +131,13 @@ function autoFollowPanel(){
 function autonomyPage(){
  const live=S.mode==='live',a=S.autonomy||{},mapKind=autoDefaultMapKind();
  return heading(btn('手动接管','auto-manual','','motion')+btn('暂停移动','auto-stop','danger','stop'))+
- `<div class="auto-tabs"><button class="btn ${autoTab==='explore'?'primary':''}" data-ui="auto-explore-tab">自主建图</button><button class="btn ${autoTab==='follow'?'primary':''}" data-ui="auto-follow-tab">跟随人员</button><span class="pill ${live?'amber':'gray'}">${live?'实机模式':'演示模式'}</span></div>
- <div class="auto-layout"><section class="card auto-stage"><div class="card-header"><h2 class="card-title">${icon(autoTab==='explore'?'maps':'vision')}${autoTab==='explore'?'探索中的空间':'选择要跟随的人'}</h2><span class="pill gray">${autoTab==='explore'?'实时地图':'实时画面'}</span></div>
+ `<div class="auto-tabs"><button class="btn ${autoTab==='explore'?'primary':''}" data-ui="auto-explore-tab">自动探索建图</button><button class="btn ${autoTab==='manual'?'primary':''}" data-ui="auto-manual-tab">手动遥控建图</button><button class="btn ${autoTab==='follow'?'primary':''}" data-ui="auto-follow-tab">跟随人员</button><span class="pill ${live?'amber':'gray'}">${live?'实机模式':'演示模式'}</span></div>
+ <div class="auto-layout"><section class="card auto-stage"><div class="card-header"><h2 class="card-title">${icon(autoTab==='follow'?'vision':'maps')}${autoTab==='explore'?'探索中的空间':autoTab==='manual'?'手动建图':'选择要跟随的人'}</h2><span class="pill gray">${autoTab==='explore'?'实时地图':'实时画面'}</span></div>
  <div class="auto-canvas"><svg id="auto-view" viewBox="0 0 680 460" role="img" aria-label="自主作业实时视图"></svg><div id="auto-empty" class="auto-empty">${autoTab==='explore'?'开始后显示实时地图、障碍与行进路径':live?'开启人员识别后，点击画面中的人物框':'开启识别后选择跟随目标'}</div></div>
  <div class="auto-legend">${autoTab==='explore'?'<span><i class="floor"></i>已观测地面</span><span><i class="obstacle"></i>障碍</span><span><i class="path"></i>规划路径</span>':'<span>点选人物即开始跟随 · 绿色框为锁定目标</span>'}</div><div class="auto-metrics"><div><strong id="auto-area">—</strong><small>${autoTab==='explore'?'已观测面积 / m²':'画面延迟 / 秒'}</small></div><div><strong id="auto-distance">—</strong><small>${autoTab==='explore'?'本轮行走 / m':'检测到的人物'}</small></div><div><strong id="auto-time">—</strong><small>运行 / 秒</small></div></div><div class="auto-legend" id="auto-observation-status" role="status">等待本轮探索观测</div><div class="auto-legend" id="auto-navigation-status" hidden></div></section>
  <section class="card card-pad auto-controls"><div class="range-label"><span class="eyebrow">当前任务</span><span class="pill" id="auto-state">待开始</span></div>
  <div class="auto-message" role="status" id="auto-message">${esc(autoTab==='explore'&&(autoStartIntent?.message||autoStartNotice)||a.message||'等待开始')}</div>
- ${autoTab==='explore'?autoExplorePanel(mapKind):autoFollowPanel()}
+ ${autoTab==='explore'?autoExplorePanel(mapKind):autoTab==='manual'?autoManualPanel():autoFollowPanel()}
  ${autoTab==='explore'&&live?`<div class="button-row section-gap">${btn('临时观测管理','auto-temp-observations','small','file')}</div>`:''}
  
  ${live?'':'<p class="help">当前显示模拟图像与运动。</p>'}</section></div>`;
@@ -158,7 +195,11 @@ function autoDrawMap(m,a=S?.autonomy||{}){
 function autoDrawVision(v){
  const svg=$('#auto-view');if(!svg)return;
  $('#auto-empty').hidden=!!v.enabled;
- if(!v.enabled){svg.innerHTML='';svg.dataset.visionCount='';html('auto-people','');return;}
+ if(!v.enabled||!v.fresh||!v.demo&&!v.image){
+  svg.innerHTML='';svg.dataset.visionCount='';html('auto-people','');
+  text('auto-vision-error',v.error||(v.enabled?'等待最新画面…':''));
+  return;
+ }
  const detections=v.detections||[],key=String(detections.length)+String(!!v.demo);
  if(svg.dataset.visionCount!==key){
   svg.dataset.visionCount=key;
@@ -226,7 +267,9 @@ ui['auto-temp-observations']=async()=>{
 };
 const autoPreviousRender=render;
 render=function(...args){if(page!=='autonomy')invalidateAutoStart('已离开自主作业，已取消本次自动开始');return autoPreviousRender.apply(this,args);};
-ui['auto-explore-tab']=()=>{autoTab='explore';render();};ui['auto-follow-tab']=()=>{invalidateAutoStart();autoTab='follow';render();};
+ui['auto-explore-tab']=()=>{autoTab='explore';render();};
+ui['auto-manual-tab']=()=>{invalidateAutoStart();autoTab='manual';render();};
+ui['auto-follow-tab']=()=>{invalidateAutoStart();autoTab='follow';render();};
 ui['auto-start']=async()=>{
  if(autoStartIntent)return;
  paintAutoMapOptions();
@@ -274,15 +317,57 @@ async function autoLifecycleAction(kind,path,data={}){
 ui['auto-save']=()=>autoLifecycleAction('save','/api/autonomy/save',{capture_id:S.autonomy?.capture_id});
 ui['auto-resume']=()=>autoLifecycleAction('resume','/api/autonomy/resume',{capture_id:S.autonomy?.capture_id,minutes:+($('#auto-minutes')?.value||5)});
 ui['auto-discard']=()=>{if(!S.autonomy?.discard_supported||!S.autonomy?.can_discard)throw Error('当前服务尚未支持放弃本轮');return autoLifecycleAction('discard','/api/autonomy/discard',{capture_id:S.autonomy.capture_id});};
+// 保存后直接启用，省去「去地图页找地图再启用」这一步。
+// 地图启用会重启定位，必须让用户确认后再执行。
+ui['auto-use-map']=async()=>{
+ const scope=navigationMapScope(),results=S.autonomy?.result_maps||[];
+ const library=await loadMapLibrary();
+ if(scope!==navigationMapScope()||page!=='autonomy'||JSON.stringify(results)!==JSON.stringify(S.autonomy?.result_maps))return;
+ const candidates=(library?.maps||[]).filter(m=>results.includes(m.name)&&m.name!==library.active&&!m.archived);
+ if(candidates.length!==1){navigate('maps');toast('请在地图库中核对本轮地图与启用状态。');return;}
+ const target=candidates[0];
+ openMapActivation(target.name,target.grids?.[0]??0);
+};
+ui['auto-open-maps']=()=>navigate('maps');
 ui['auto-manual']=async()=>{invalidateAutoStart();cancelAutoResumeRequest();await api('/api/autonomy/stop',{});navigate('motion');};
-ui['auto-vision-start']=async()=>{await api('/api/autonomy/vision/start',{model_path:$('#auto-model')?.value||''});await autoFetchVision();};
-ui['auto-vision-stop']=async()=>{await api('/api/autonomy/vision/stop',{});await autoFetchVision();};
-async function autoFetchVision(){if(page!=='autonomy'||autoTab!=='follow'||autoVisionBusy)return;autoVisionBusy=true;try{autoVision=await api('/api/autonomy/vision',undefined,true);autoDrawVision(autoVision);}catch(e){text('auto-message',e.message);}finally{autoVisionBusy=false;}}
-async function autoChoose(target){if(!target||S.autonomy?.active)return;try{await api('/api/autonomy/start',{mode:'follow',person:+target.dataset.autoPerson,sequence:+target.dataset.sequence,minutes:20});await fetchState();}catch(e){/* api displays the specific reason */}}
+let visionEpoch=0,visionExpiry=null;
+function clearAutoVision(){
+ visionEpoch++;clearTimeout(visionExpiry);autoVision=null;
+ if(page==='autonomy'&&autoTab==='follow')autoDrawVision({enabled:true,fresh:false});
+}
+ui['auto-vision-start']=async()=>{clearAutoVision();await api('/api/autonomy/vision/start',{model_path:$('#auto-model')?.value||''});await autoFetchVision();};
+ui['auto-vision-stop']=async()=>{clearAutoVision();await api('/api/autonomy/vision/stop',{});await autoFetchVision();};
+function visionFrameCurrent(frame){
+ return !!frame&&frame.fresh===true&&(frame.demo||!!frame.image)&&performance.now()<frame.expires&&frame.scope===connectionKey(S)&&
+  page==='autonomy'&&autoTab==='follow'&&!document.hidden&&robotReporting();
+}
+async function autoFetchVision(){
+ if(page!=='autonomy'||autoTab!=='follow'||autoVisionBusy)return;
+ if(!robotReporting()){clearAutoVision();return;}
+ const epoch=visionEpoch,scope=connectionKey(S),start=performance.now();
+ autoVisionBusy=true;
+ try{
+  const v=await api('/api/autonomy/vision',undefined,true);
+  if(epoch!==visionEpoch||scope!==connectionKey(S)||page!=='autonomy'||autoTab!=='follow')return;
+  const expires=Number.isFinite(v.age)&&v.age>=0?start+650-v.age*1000:0;
+  const frame={...v,scope,expires};
+  if(!visionFrameCurrent(frame)){clearAutoVision();autoDrawVision({...v,fresh:false});return;}
+  autoVision=frame;autoDrawVision(frame);clearTimeout(visionExpiry);
+  visionExpiry=setTimeout(()=>{if(autoVision===frame)clearAutoVision();},Math.max(0,expires-performance.now()));
+ }catch(e){if(epoch===visionEpoch){clearAutoVision();text('auto-message',e.message);}}
+ finally{autoVisionBusy=false;}
+}
+async function autoChoose(target){
+ if(!target||S.autonomy?.active||!visionFrameCurrent(autoVision)||deviceRequirement()||
+   autoVision.sequence!==+target.dataset.sequence||!autoVision.detections?.[+target.dataset.autoPerson])return;
+ try{await api('/api/autonomy/start',{mode:'follow',person:+target.dataset.autoPerson,sequence:+target.dataset.sequence,minutes:20});await fetchState();}
+ catch(e){/* api displays the specific reason */}
+}
 document.addEventListener('click',e=>autoChoose(e.target.closest('[data-auto-person]')));
 document.addEventListener('change',e=>{if(autoFormIds.includes(e.target.id)){invalidateAutoStart('设置已变化，已取消自动开始；定位搜索可能仍在进行');paintAutoMapOptions();}});
 document.addEventListener('input',e=>{if(autoFormIds.includes(e.target.id))invalidateAutoStart('设置已变化，已取消本次自动开始');});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){
+ clearAutoVision();
  if(autoStartIntent?.phase!=='starting')invalidateAutoStart('启动准备已暂停，返回后可重新开始');
  cancelAutoResumeRequest();
 }});

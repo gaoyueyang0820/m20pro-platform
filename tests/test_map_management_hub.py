@@ -28,7 +28,10 @@ class MapManagementHubTests(unittest.TestCase):
     def test_sync_failure_retains_old_map(self):
         with patch.object(self.hub,'sync_map',side_effect=ValueError('synthetic sync failure')):
             result=self.wait(self.hub.post('/api/maps/library/apply',dict(name='candidate',cleanup_previous=True,cleanup_base='demo-yard')))
-        self.assertEqual(result['status'],'failed');self.assertTrue((self.hub.demo_maps.maps/'demo-yard').is_dir())
+        self.assertEqual(result['status'],'completed')
+        self.assertTrue(result['result']['sync_pending']);self.assertFalse(result['result']['navigation_ready'])
+        self.assertEqual(result['result']['active'],'candidate')
+        self.assertTrue((self.hub.demo_maps.maps/'demo-yard').is_dir())
     def test_ordinary_apply_does_not_clean_old_map(self):
         result=self.wait(self.hub.post('/api/maps/library/apply',dict(name='candidate')))
         self.assertEqual(result['status'],'completed',result);self.assertTrue((self.hub.demo_maps.maps/'demo-yard').is_dir())

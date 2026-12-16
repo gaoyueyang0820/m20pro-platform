@@ -3,31 +3,18 @@
 Pure planning, no actuator I/O. Concepts reviewed against Nav2 Smac and Theta*
 (Apache-2.0); this NumPy/Python implementation is independently written.
 """
-import heapq,math,re,time
+import heapq,math,time
+from m20.map_grid import axis_cell, grid_cell, grid_parameters, occupancy, pgm_pixels
 from contextlib import contextmanager
 from m20.robot_geometry import BODY_HALF_LENGTH,BODY_HALF_WIDTH,CLEARANCE_HALF_LENGTH,CLEARANCE_HALF_WIDTH,CLEARANCE_MARGIN
 
 
+class GoalBlockedError(ValueError):
+    """No center exists in known free space for an exact endpoint."""
+
+
 class GoalSpaceError(ValueError):
     """The requested centre is known free, but the complete body cannot fit."""
-
-
-def pgm_pixels(raw):
-    tokens=re.finditer(rb'#[^\r\n]*|[^\s#]+',raw);header=[]
-    for m in tokens:
-        if m[0].startswith(b'#'):continue
-        header.append(m[0])
-        if len(header)==4:break
-    if len(header)!=4 or header[0] not in [b'P2',b'P5']:raise ValueError('无效 PGM 地图')
-    w,h,peak=map(int,header[1:]);end=m.end()
-    if not 0<w*h<=4_000_000 or not 0<peak<=255:raise ValueError('地图尺寸超出范围')
-    if header[0]==b'P5':
-        if raw[end:end+1] not in [b' ',b'\t',b'\r',b'\n']:raise ValueError('PGM 缺少分隔符')
-        pixels=raw[end+(2 if raw[end:end+2]==b'\r\n' else 1):]
-    else:pixels=bytes(int(x) for x in re.sub(rb'#[^\n]*',b'',raw[end:]).split())
-    if len(pixels)!=w*h:raise ValueError('PGM 像素数量不匹配')
-    if peak!=255:pixels=bytes(round(p/peak*255) for p in pixels)
-    return w,h,pixels
 
 
 def _components(mask):
@@ -96,9 +83,13 @@ class GridPlanner:
     """
     def __init__(self,raw,resolution,origin,negate=0,free_thresh=.196,occupied_thresh=.65,obstacles=(),robot_pose=None,enable_live_surface=False,soft_static_speckles=False):
         import numpy as np
+        options=grid_parameters(dict(resolution=resolution,origin=origin,negate=negate,
+                                     free_thresh=free_thresh,occupied_thresh=occupied_thresh))
+        resolution,origin,negate=options['resolution'],options['origin'],options['negate']
+        free_thresh,occupied_thresh=options['free_thresh'],options['occupied_thresh']
         w,h,pixels=pgm_pixels(raw)
-        probability=np.frombuffer(pixels,np.uint8).reshape(h,w).astype(float)/255
-        if not negate:probability=1-probability
+        self.source_grid=dict(options,width=w,height=h)
+        probability=occupancy(pixels,w,h,negate)
         free=probability<free_thresh
         self.soft_static_speckles=bool(soft_static_speckles)
         if self.soft_static_speckles:
@@ -238,7 +229,8 @@ class GridPlanner:
         if self.live_surface is None:return dict(enabled=False,temporary_free_cells=0,blocked_cells=0,grid_revision=self.grid_revision)
         return dict(self.live_surface.snapshot(),enabled=True,grid_revision=self.grid_revision)
 
-    def cell(self,x,y):return math.floor((x-self.origin[0])/self.res),self.h-1-math.floor((y-self.origin[1])/self.res)
+    def cell(self,x,y):
+        return axis_cell(x,self.origin[0],self.res,self.w),self.h-1-axis_cell(y,self.origin[1],self.res,self.h)
     def world(self,x,y):return self.origin[0]+(x+.5)*self.res,self.origin[1]+(self.h-y-.5)*self.res
 
     def mask(self,heading,sweep_margin=0.):
@@ -620,6 +612,7 @@ class GridPlanner:
         return poses,chords
 
     def plan(self,start,goal,yaw=None,budget=3.,*,goal_tolerance=None):
+        grid_cell(self.source_grid,*goal)
         with self.planning_snapshot():
             return self._plan_with_snapshot(start,goal,yaw,budget,goal_tolerance=goal_tolerance)
 
@@ -665,7 +658,7 @@ class GridPlanner:
         began=time.monotonic();self._check_time()
         sx,sy=self.cell(start[0],start[1]);gx,gy=self.cell(goal[0],goal[1])
         if not 0<=gx<self.w or not 0<=gy<self.h:raise ValueError('目标位于地图范围外')
-        if not self.free[gy,gx]:raise ValueError('目标落在障碍、未知区域或边界，请选择附近已知空地')
+        if not self.free[gy,gx]:raise GoalBlockedError('目标落在障碍、未知区域或边界，请选择附近已知空地')
         if not self.pose_fits(*start):raise ValueError('机器人起点过于靠近障碍，无法规划当前姿态；请核对定位或移到空地')
         line_yaw=math.atan2(goal[1]-start[1],goal[0]-start[0]) if math.dist(start[:2],goal)>.001 else start[2]
         soft_direct=self._segment_soft_cost(start,goal)>.01

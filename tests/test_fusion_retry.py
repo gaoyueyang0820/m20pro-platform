@@ -15,7 +15,10 @@ from m20.map_refinement import _publish_refinement
 class FusionRetryTests(unittest.TestCase):
     def test_map_switch_does_not_restart_a_new_vendor_localization_process(self):
         with tempfile.TemporaryDirectory() as temp:
-            maps=Path(temp)/'maps';(maps/'candidate').mkdir(parents=True)
+            maps=Path(temp)/'maps';candidate=maps/'candidate';candidate.mkdir(parents=True)
+            # A syntactically valid synthetic grid is required before drmap apply.
+            (candidate/'occ_grid.pgm').write_bytes(b'P5\n2 2\n255\n'+bytes([254])*4)
+            (candidate/'occ_grid.yaml').write_text('resolution: 0.1\norigin: [0, 0, 0]\n')
             data=Path(temp)/'runtime';data.mkdir()
             for started,expected_restarts in ((1200,0),(800,1)):
                 with self.subTest(started=started),patch('time.monotonic_ns',return_value=1_000_000), \

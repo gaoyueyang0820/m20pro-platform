@@ -15,6 +15,7 @@ import threading
 import time
 from contextlib import contextmanager
 from m20.map_catalog import read_json
+from m20 import native_feedback
 from m20.navigation_disconnect import ResidentMission,identity,mission_map,specification,TERMINAL
 
 
@@ -116,12 +117,13 @@ class NativeMissionDriver:
     def __init__(self,maps,sensors,data,aos,clock=time.monotonic):
         self.maps=maps;self.sensors=sensors;self.data=Path(data);self.aos=aos;self.clock=clock
         self.link=None;self.expected=None;self.grid_key=None;self.map=None;self.planner=None
-        self.goal=None;self.cancel_receipt=None;self.progress=None
+        self.goal=None;self.cancel_receipt=None
         self.owned_values=set()
+        self.progress_watch=native_feedback.WaypointProgress()
     def open(self,expected):
         from m20.platform_core import RobotLink,age_of
         if self.link is None:self.link=RobotLink(self.aos)
-        self.expected=expected;self.goal=None;self.cancel_receipt=None;self.progress=None
+        self.expected=expected;self.goal=None;self.cancel_receipt=None;self.progress_watch=native_feedback.WaypointProgress()
         deadline=time.monotonic()+1.25
         while time.monotonic()<deadline:
             if all(age_of(self.link.record(t,c))<.65 for t,c in [(1007,1),(1007,2),(1002,6),(1002,4)]):return
@@ -173,23 +175,21 @@ class NativeMissionDriver:
         if self.goal:
             with self.link.lock:rows=copy.deepcopy(self.link.events)
             rows += [native_record,self.link.record(1003,1)]
-            for record in rows:
-                item=record.get('items',{})
-                if (record.get('type'),record.get('command')) not in [(1003,1),(1007,1)]:continue
-                if record.get('monotonic_at',0)<=self.goal['sent_monotonic'] or age_of(record)>.65 or item.get('Value')!=self.goal['value']:continue
-                code=item.get('ErrorCode',0);status=item.get('Status')
-                if ((code==0x2300 and status in (0,4)) or (status==4 and code==0)):result['goal_complete']=True
-                elif status==255 or code==0x2302:result['manual_override']=True
-                elif code not in (0,12,0x2300):result.update(ok=False,error='机器人导航错误 0x%04X'%code)
-            if self.progress is None or math.dist(coordinates[:2],self.progress[1])>.08:
-                self.progress=(self.clock(),coordinates[:2])
-            if self.clock()-self.progress[0]>30 or self.clock()-self.goal['sent_monotonic']>180:
-                result.update(ok=False,error='导航持续无进展或超时')
+            relevant=[r for r in rows if (r.get('type'),r.get('command')) in ((1003,1),(1007,1))]
+            kind,row=native_feedback.goal_result(relevant,self.goal['value'],monotonic=self.goal['sent_monotonic'],max_age=.65)
+            if kind=='arrived':result['goal_complete']=True
+            elif kind=='override':result['manual_override']=True
+            elif kind=='failed':result.update(ok=False,error='机器人导航错误 0x%04X'%row['items']['ErrorCode'])
+            if all(type(v) in (int,float) and math.isfinite(v) for v in coordinates):
+                destination=self.goal.get('destination',coordinates[:2])
+                distance=math.dist(coordinates[:2],destination)
+                heading=math.atan2(destination[1]-coordinates[1],destination[0]-coordinates[0])
+                heading_error=abs(math.atan2(math.sin(heading-coordinates[2]),math.cos(heading-coordinates[2])))
+                elapsed,_=self.progress_watch.observe(coordinates[:2],distance,heading_error,self.clock())
+                if elapsed>30 or self.clock()-self.goal['sent_monotonic']>180:
+                    result.update(ok=False,error='导航持续无进展或超时')
         if self.cancel_receipt:
-            ack=self.link.record(1004,1)
-            result['cancel_confirmed']=(age_of(ack)<1 and ack.get('monotonic_at',0)>self.cancel_receipt['sent_monotonic']
-                and ack.get('seq')==self.cancel_receipt['seq'] and ack.get('items',{}).get('ErrorCode')==0)
-            result['still']=still and motion_record.get('monotonic_at',0)>self.cancel_receipt['sent_monotonic']
+            result.update(self.stop_frame())
         return result
     def prepare(self,action,frame):
         if action['kind']=='cancel':return None
@@ -210,32 +210,42 @@ class NativeMissionDriver:
         if type(previous) is not int or not 0<=previous<2147483646:raise ValueError('目标编号记录无效')
         value=previous+1;atomic(path,value)
         return dict(Value=value,MapID=self.expected['grid_id'],PosX=goal['x'],PosY=goal['y'],PosZ=0.,
-            AngleYaw=goal['yaw'],PointInfo=1,NavMode=0 if action['returning'] else 1,Gait=0x3002,Speed=1,ObsMode=0,Manner=0)
+            AngleYaw=goal['yaw'],PointInfo=goal.get('type',1),NavMode=0 if action['returning'] else 1,Gait=0x3002,Speed=1,ObsMode=0,Manner=0)
     def send(self,action,frame,prepared=None):
         if action['kind']=='cancel':
             from m20.platform_core import age_of
             native=self.link.record(1007,1);items=native.get('items',{})
-            if age_of(native)>1:raise ValueError('尚无新鲜的本机导航状态，停止结果待核对')
+            if (age_of(native)>1 or type(items.get('Status')) is not int
+                    or items['Status'] not in native_feedback.ACTIVE+native_feedback.IDLE):
+                raise ValueError('尚无新鲜的本机导航状态，停止结果待核对')
             if items.get('Status') in (1,2,3,5,255) and items.get('Value') not in self.owned_values:
                 raise ValueError('检测到其他控制端任务，未发送全局取消')
             receipt=self.link.command(1004,1,{},'驻机任务停止')
-            self.cancel_receipt=receipt;self.goal=None;self.progress=None;return receipt
+            self.cancel_receipt=receipt;self.goal=None;return receipt
         # Observation collection itself may block. Its receipt time is rechecked
         # immediately before a command; stale input never authorizes movement.
         if self.clock()-frame['_received']+frame['age']>.65:raise ValueError('下发前本地感知已过期')
         if not prepared:raise ValueError('目标尚未核对')
         receipt=self.link.command(1003,1,prepared,'驻机导航目标')
-        self.goal=dict(value=prepared['Value'],**receipt);self.progress=None;self.cancel_receipt=None;return self.goal.copy()
+        self.goal=dict(value=prepared['Value'],destination=[prepared['PosX'],prepared['PosY']],**receipt)
+        self.progress_watch=native_feedback.WaypointProgress()
+        self.cancel_receipt=None
+        return self.goal.copy()
     def stop_frame(self):
         """Parking proof does not depend on a working map or sensor HTTP call."""
-        from m20.platform_core import age_of
-        if not self.link or not self.cancel_receipt:return dict(cancel_confirmed=False,still=False)
-        ack=self.link.record(1004,1);motion=self.link.record(1002,4);v=motion.get('items',{}).get('MotionStatus',{})
+        if not self.link or not self.cancel_receipt:
+            return dict(cancel_confirmed=False,still=False,idle_confirmed=False,owned_active=False)
         sent=self.cancel_receipt['sent_monotonic']
-        return dict(cancel_confirmed=(age_of(ack)<1 and ack.get('monotonic_at',0)>sent
-            and ack.get('seq')==self.cancel_receipt['seq'] and ack.get('items',{}).get('ErrorCode')==0),
-            still=(age_of(motion)<.5 and motion.get('monotonic_at',0)>sent
-                and all(abs(v.get(k,999))<limit for k,limit in [('LinearX',.08),('LinearY',.08),('OmegaZ',.12)])))
+        ack=self.link.record(1004,1)
+        motion=self.link.record(1002,4)
+        native=self.link.record(1007,1)
+        items=native.get('items',{})
+        owned=(native_feedback.after(native,monotonic=sent)
+               and items.get('Status') in native_feedback.ACTIVE and items.get('Value') in self.owned_values)
+        return dict(cancel_confirmed=native_feedback.stop_receipt(ack,self.cancel_receipt) is True,
+                    still=native_feedback.stationary(motion,monotonic=sent),
+                    idle_confirmed=native_feedback.idle(native,self.owned_values,monotonic=sent),
+                    owned_active=owned)
     @staticmethod
     def _obstacles(scan,pose):
         c,s=math.cos(pose[2]),math.sin(pose[2])
@@ -282,7 +292,7 @@ class ResidentMissionService:
     def dispatch(self,path,request=None):
         if path=='/missions/capabilities':return dict(ok=True,protocol=1,available=self.enabled,
             map_lease_protocol=1,
-            policies=['stop','finish','return','finish_return'],execution='onboard_native',
+            policies=['stop','resident_stop','finish','return','finish_return'],execution='onboard_native',
             message='驻机导航已配置' if self.enabled else '需要统一加载驻机导航并核对机内AOS连接')
         if path=='/missions/status':return dict(ok=True,mission=self.engine.public())
         req=request or {}
@@ -293,7 +303,7 @@ class ResidentMissionService:
                     self.engine._owner(req['id'],req['owner'])
                     self.driver.open(self.engine.job['map'])
                     self.driver.owned_values=set(self.engine.job.get('owned_values',[]))
-            row=self.engine.cancel(req['id'],req['owner'],self.clock());self._worker()
+            row=self.engine.cancel(req['id'],req['owner'],self.clock(),req.get('retry_id'));self._worker()
             return dict(ok=True,mission=row,matched=row.get('id')==req['id'],revoked=req['id'] in self.engine.revoked)
         if path!='/missions/start':raise ValueError('驻机任务接口不存在')
         if not self.enabled:raise ValueError('驻机执行服务尚未配置，不能启用断联继续或返回')

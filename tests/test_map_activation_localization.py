@@ -30,6 +30,8 @@ class ActivationFrameEvidenceTests(unittest.TestCase):
         root=Path(self.temp.name);self.maps=root/'maps';self.maps.mkdir()
         for name in ['base','candidate','unrelated']:(self.maps/name).mkdir()
         (self.maps/'active').symlink_to('base',target_is_directory=True)
+        (self.maps/'candidate/occ_grid.pgm').write_bytes(b'P5\n1 1\n255\n\xfe')
+        (self.maps/'candidate/occ_grid.yaml').write_text('resolution: 0.1\norigin: [0, 0, 0]\n')
         self.service=MapService(self.maps,root/'data',True)
     def manifest(self,kind='sessions',report=None):
         (self.maps/'candidate/.m20-project.json').write_text(json.dumps(dict(root_map='base',**{kind:[report or candidate_report(kind)]})))
@@ -86,10 +88,16 @@ class ActivationLocalizationTests(unittest.TestCase):
             self.link.put(1007,2,dict(self.pose,Location=0));self.link.records[1007,2]['monotonic_at']=time.monotonic()
             self.recovered=True;return dict(localized=True,method='synthetic_geometric_recovery')
         app.localizer.recover=Mock(side_effect=recover)
+        from m20.map_grid import grid_fingerprint
+        grid=dict(app.hub.demo_maps.grid('demo-yard'),robot_map_name='candidate')
+        self.grid_fingerprint=grid_fingerprint(grid,(app.hub.demo_maps.maps/'demo-yard/occ_grid.pgm').read_bytes())
         def remote(path,req=None,timeout=120,context=None):
             self.calls.append(path)
             if path=='/maps/list':return dict(active=self.active,catalog_integrity_protocol=1,maps=[])
             if path=='/maps/activation-context':return copy.deepcopy(self.proof)
+            if path=='/maps/grid':
+                return dict(app.hub.demo_maps.grid('demo-yard'),robot_map_name='candidate',active=False,
+                            fingerprint=self.grid_fingerprint)
             if path=='/maps/apply':
                 self.assertEqual(req['expected_active'],'base');self.active=req['name'];self.restart=time.time()
                 self.link.put(1007,2,dict(self.pose,Location=1))

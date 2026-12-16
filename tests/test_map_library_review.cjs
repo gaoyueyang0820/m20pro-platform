@@ -118,6 +118,12 @@ test('activation shows the actual localization result instead of implying naviga
  f.c.openMapActivation('candidate');await f.c.ui['hub-confirm-apply']();
  assert.equal(f.toasts.at(-1)[0],'地图已启用，定位正在恢复');
 });
+test('an applied map with pending sync does not dereference a missing editor map',async()=>{
+ const f=fixture();f.setJob(()=>({ok:true,applied:true,active:'candidate',sync_pending:true,navigation_ready:false,message:'已启用，连接中断'}));
+ f.c.openMapActivation('candidate');await f.c.ui['hub-confirm-apply']();
+ assert.match(f.toasts.at(-1)[0],/已启用，连接中断.*同步活动地图/);
+ assert.equal(f.c.selectedRemote,'candidate');
+});
 test('a late trash response cannot replace a newer dialog',async()=>{
  const f=fixture(),gate=deferred();f.setAPI((path,data,previous)=>path.endsWith('/trash')?gate.promise:previous(path,data));
  const work=f.c.ui['map-library-trash']();f.c.editMapDialog('candidate','rename');gate.resolve({maps:[{id:'trash',name:'old'}]});await work;

@@ -4,7 +4,7 @@
  const button=$('#voice-toggle'),status=$('#voice-status');if(!button)return;
  const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
  let current=null,generation=0,pending=false;
- const scope=()=>[page,S?.mode,S?.ip].join('|');
+ const scope=()=>[page,S?.server_instance,S?.connection_generation,S?.mode,S?.ip].join('|');
  const show=message=>{if(status){status.textContent=message;status.hidden=!message;}};
  function stop(message=''){
   generation++;const session=current;current=null;
@@ -23,6 +23,8 @@
   if(!action){stop('未执行。请点击后单独说“起立”或“趴下”');return;}
   // Recheck immediately before dispatch; consume authorization before the request.
   if(!valid(session))return;
+  const issue=deviceRequirement('command');
+  if(issue&&issue.command!==action){stop(issue.title+'，未发送指令');return;}
   stop('识别到“'+phrase+'”，正在发送');pending=true;button.disabled=true;
   try{await api('/api/cmd',{action});if(session.scope===scope())show('“'+phrase+'”指令已发送，请查看设备状态');}
   catch(error){show('语音指令失败：'+error.message);}

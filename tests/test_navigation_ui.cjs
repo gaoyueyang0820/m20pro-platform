@@ -29,7 +29,7 @@ function plan(data={}){return {plan_id:'test-plan',map_id:data.map_id||'m1',path
 test('browser shortcuts and composition do not start global motion',()=>{
  const source=fs.readFileSync('platform_web/app.js','utf8'),listeners={},moves=[];
  const c=vm.createContext({document:{addEventListener:(name,handler)=>listeners[name]=handler},
-  $:()=>({open:false}),keys:new Set(),page:'tasks',session:null,
+  $:()=>({open:false}),keys:new Set(),page:'tasks',session:null,deviceRequirement:()=>null,
   startMotion:axes=>moves.push(Array.from(axes)),stopMotion:()=>moves.push([0,0,0])});
  vm.runInContext(source.slice(source.indexOf('function typingTarget('),source.indexOf('function blurStop(')),c);
  const event={key:'a',code:'KeyA',target:{closest:()=>null},preventDefault(){}};
@@ -124,4 +124,91 @@ test('replan does not switch to a different target while waiting for cancellatio
  const request=f.c.ui['goal-replan']();await new Promise(setImmediate);
  f.c.points=[{x:8,y:2}];f.c.renderPoints();finish();await request;
  assert.deepEqual(f.requests.map(r=>r.path),['/api/nav/cancel']);
+});
+
+function driveFixture(){
+ const source=fs.readFileSync('platform_web/app.js','utf8');
+ const calls=[],timers=[],events={},intervals=[];
+ let now=1000;
+ const c=vm.createContext({console,performance:{now:()=>now},crypto:require('node:crypto').webcrypto,
+  S:null,session:null,page:'overview',first:false,window:{},document:{hidden:false,addEventListener:(name,handler)=>events[name]=handler},
+  $:()=>({open:false}),$$:()=>[],update(){},render(){},toast(){},
+  setTimeout:(fn,ms)=>{const timer={fn,ms};timers.push(timer);return timer;},clearTimeout(){},
+  setInterval:fn=>{intervals.push(fn);return intervals.length;},clearInterval(){},
+  api:async(path,payload)=>calls.push({path,payload})});
+ for(const [start,end] of [['let stateUnavailable=','const modeName='],['function invalidatePlatformState','async function fetchState'],
+   ['const velocityClientId=','const ui={'],['function typingTarget','window.addEventListener(\'blur\'']]){
+  vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start))),c);
+ }
+ vm.runInContext(fs.readFileSync('platform_web/navigation_status.js','utf8'),c);
+ vm.runInContext(fs.readFileSync('platform_web/next_step.js','utf8'),c);
+ const event={key:'w',code:'KeyW',target:{closest:()=>null},preventDefault(){}};
+ const sample={server_instance:'demo-server',connection_generation:1,mode:'live',online:true,basic_age_s:0,
+  nav:{status:'idle'},basic:{HES:0,MotionState:17,ControlUsageMode:0,Sleep:0},pose:{Location:0},maps:[{robot_map_name:'fixture'}]};
+ const apply=(id,extra={})=>c.applyPlatformState({...structuredClone(sample),...extra},id,now);
+ return {c,apply,calls,timers,intervals,sample,press:repeat=>events.keydown({...event,repeat}),release:()=>events.keyup(event),advance:ms=>{now+=ms;}};
+}
+test('all pages reject nonzero axes on uncertain, stale, sleeping, SDK and emergency states',()=>{
+ const f=driveFixture();
+ const b=f.sample.basic;
+ const rows=[{online:false},{basic:{...b,HES:1}},{basic:{...b,HES:null}},{basic:{...b,Sleep:1}},
+  {basic:{...b,MotionState:4}},{sdk:{armed:true}},{sdk_mode:'sdk'},{sdk:{vendor_running:true}},
+  {nav:{status:'cancelling'}},{estopped:true},{basic_age_s:2},{basic_age_s:null},{basic_age_s:-1}];
+ rows.forEach((values,i)=>{
+  f.apply(i+1,values);f.press(false);
+  assert.ok(f.c.deviceRequirement('manual'));assert.notEqual(f.c.overviewNextStep().tone,'ready');
+  assert.equal(f.calls.length,0);
+ });
+ f.apply(30,{basic:{...b,HES:1},estopped:true});
+ assert.equal(f.c.overviewNextStep().command,undefined);
+ f.apply(31,{estopped:true});assert.equal(f.c.overviewNextStep().command,'stand');
+});
+test('a held key expires with basic telemetry, sends a newer zero and cannot restart on repeat',()=>{
+ const f=driveFixture();
+ f.apply(1,{basic_age_s:1.8});f.press(false);f.advance(201);
+ f.intervals[0]();f.apply(2);f.press(true);f.release();
+ assert.deepEqual(f.calls.map(r=>r.payload.forward),[.5,0]);
+ const [go,zero]=f.calls.map(r=>r.payload);
+ assert.equal(go.velocity_client_id,zero.velocity_client_id);assert.match(go.velocity_client_id,/^[a-f0-9]{32}$/);
+ assert.equal(go.connection_generation,1);assert.equal(go.server_instance,'demo-server');
+ assert.ok(zero.velocity_seq>go.velocity_seq);
+ f.press(false);f.c.invalidatePlatformState(3);
+ assert.deepEqual(f.calls.map(r=>r.payload.forward),[.5,0,.5,0]);
+});
+test('old platform replies and timer callbacks cannot overwrite a newer device or revive a failed read',()=>{
+ const f=driveFixture();f.apply(1);f.press(false);
+ f.apply(3,{connection_generation:2});f.timers[0].fn();
+ assert.equal(f.c.stateFresh(),true);assert.equal(f.c.S.connection_generation,2);
+ assert.equal(f.apply(2),false);assert.equal(f.c.S.connection_generation,2);
+ f.c.invalidatePlatformState(5);assert.equal(f.apply(4),false);
+ assert.equal(f.c.stateFresh(),false);
+ assert.deepEqual(f.calls.map(r=>[r.payload.forward,r.payload.connection_generation]),[[.5,1],[0,1]]);
+});
+test('a late failed velocity response cannot stop a subsequent intentional press',async()=>{
+ const f=driveFixture();f.apply(1);let fail;
+ f.c.api=(path,payload)=>{f.calls.push({path,payload});return f.calls.length===1?new Promise((_,reject)=>{fail=reject;}):Promise.resolve();};
+ f.press(false);f.release();f.press(false);fail(Error('obsolete failure'));await new Promise(setImmediate);
+ assert.deepEqual(f.calls.map(row=>row.payload.forward),[.5,0,.5]);
+});
+test('route drafts keep each map and saved route separate, including automatic and specified heading',()=>{
+ const source=fs.readFileSync('platform_web/workflows.js','utf8'),fields={'#route-name':{value:'未保存路线'},'#route-advanced':{open:true}};
+ const collector={kind:'people_count',camera:'front',interval_s:7};
+ const options={engine:'gos',collectors:[collector],pause_at_point:true,disconnect_policy:'stop',explicit_execution:true};
+ const c=vm.createContext({structuredClone,S:{maps:[{id:'m1',fingerprint:'first'},{id:'m2'}],routes:[
+  {id:'stored',map_id:'m1',name:'已有路线',points:[{x:1,y:2,yaw:0,type:1}],options}]},connectionKey:()=>1,
+  mapId:null,routeId:null,points:[],invalidateGoalPlan(){},toast(){},$:id=>fields[id],
+  routeOptions:()=>options,taskCollectorOptions:()=>[collector],selectedMap:()=>c.S.maps.find(m=>m.id===c.mapId)});
+ vm.runInContext(source.slice(source.indexOf('const routeDrafts='),source.indexOf('function taskCollectionSettings')),c);
+ vm.runInContext(source.slice(source.indexOf('function patrolNeedsGos'),source.indexOf('function navigationIntent')),c);
+ assert.equal(c.yawFromEditor('auto','0'),null);assert.equal(c.yawFromEditor('manual','0'),0);
+ assert.ok(Number.isNaN(c.yawFromEditor('manual','')));assert.ok(Number.isNaN(c.yawFromEditor('manual','181')));
+ for(const degrees of [90,-179,0,180])assert.equal(+c.yawDegrees(c.yawFromEditor('manual',String(degrees))),degrees);
+ c.selectRouteDraft('m1');c.points.push({x:3,y:1,yaw:null,type:0},{x:4,y:1,yaw:Math.PI/2,type:1});
+ const draft=c.routePayload();
+ c.selectRouteDraft('m2');assert.equal(c.points.length,0);
+ c.selectRouteDraft('m1','stored');assert.equal(c.points[0].yaw,0);c.points[0].yaw=null;
+ c.selectRouteDraft('m1');assert.deepEqual(c.routePayload(),draft);
+ c.selectRouteDraft('m1','stored');assert.equal(c.points[0].yaw,null);assert.equal(c.S.routes[0].points[0].yaw,0);
+ c.S.maps[0].fingerprint='replacement';assert.throws(()=>c.routePayload(),/重新核对/);
+ c.mountRouteDraft();assert.equal(c.points.length,0);
 });

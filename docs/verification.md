@@ -33,9 +33,12 @@ python tools/check_portable.py --groups algorithms,navigation,sensing,ui --repor
 - `navigation`：机身通行空间、目标规划、临时通行观测与定位匹配的合成几何。
 - `sensing`：最新帧、观测过期、只读感知接口和完整点集 NumPy 等价性。
 - `maps`：结构配准、变化证据、保留原图以及保存结果的独立合成合同用例。
-- `lifecycle`：请求归属、重复调用、后台线程启动失败和源码交付边界。
+- `lifecycle`：请求归属、重复调用、后台线程启动失败、行进后暂停恢复、取消回执与停稳、到点作业重试、采集索引、关节动作时限、视觉帧代次和旧回放格式。
+- `connections`：驻机任务和取消重试、连接恢复、主机识别、共享范围以及模拟中转。
 - `native`：当前 C++ 库的 ABI、完整随机点集/大点集输出一致性、边界回退与原生调用证据。
 - `ui`：在 Node VM 中运行的页面状态、取消/迟到响应、画面和地图选择回归；不是实际浏览器渲染或视频验收。
+
+实际 DOM 行为可用 [drive_console.cjs](../tests/ui/drive_console.cjs) 对独立演示运行。传入调用方自己的 Playwright Browser 和端口。该脚本会核查演示模式，仅用拦截的写请求和模拟状态，不属于 Node VM 的计数。
 
 具体测试 ID 与数量以每次 JSON 报告为准。私有位姿回放方法、真实保存报告回放类，以及未审查的硬件/回环服务、模型推理、FFmpeg 或其他测试不自动进入白名单。纯测试可能覆盖同一功能的一部分，但不能据此把被排除的真实用例标为通过。
 
@@ -75,6 +78,30 @@ Worker 在安装测试 guard 前，仅预热标准库 `platform.uname()` / `plat
 ## 严格本机与现场
 
 `tools/offline_acceptance.py` 是独立入口，包含已录制故障、私有来源校验与测试基线。只在具备相应数据和系统沙箱的原开发/验收环境运行。其 `--record-baseline` 只有在实际满足覆盖条件时才应使用；不将便携报告复制为该基线。
+
+使用本机已准备好的 Python 和当前源码构建的原生库，在独立工作副本中执行以下命令。默认命令核对回放和已测试基线，带 `--tests` 的命令还会执行严格测试清单。两条命令都不会更新已测试基线。
+
+```sh
+data/runtime-venv/bin/python -B tools/offline_acceptance.py
+data/runtime-venv/bin/python -B tools/offline_acceptance.py --tests
+```
+
+报告位于 `data/reviews/autonomy-v3-20261101/acceptance/`。其中 `evidence` 按文件记录格式、来源和验证状态。现有清单包含四份 v1 文件和两份历史文件。历史融合记录从 `source` 和 `source_sha256` 读取来源，历史位姿记录按已核对的归档路径查找原件，再逐次比对 `REAL_POSE_SOURCE_SHA256`。保留原始文件，不为缺失字段补写数据。已安装固件的定位枚举是声明式契约，单独标为 `declared_contract`，不计为一份有原始来源哈希的现场录制。
+
+结果应同时查看 `evidence_status`、`replay.cases` 和测试覆盖。完整的现有资料可核对七个来源哈希。回放中的缓存时限和传输截止点是两项独立代码检查。即使清单不完整，仍会继续执行可独立完成的检查。
+
+| 情况 | 报告及退出码 |
+| --- | --- |
+| 缺少私有清单、原始来源、可识别的格式或系统禁网沙箱 | `NOT_FULLY_VERIFIED`，退出 2。分别查看 `missing_replay_fixtures`、`missing_raw_evidence`、`incomplete_evidence` 和 worker 状态 |
+| JSON 损坏、必填数据不合法、原始文件哈希不符或实际断言失败 | `FAILED`，退出 1。查看 `invalid_evidence`、`changed_raw_evidence` 和对应测试日志 |
+| 检查过程中源码、运行环境元数据或回放来源发生变化 | `SOURCE_CHANGED_DURING_CHECK`，退出 2。用固定副本重新验证 |
+| 完整的 `--tests` 检查和覆盖通过 | `OFFLINE_TESTS_PASSED`，退出 0。若指定 `--suite`，只能证明所选组，不能记录完整基线 |
+
+缺失证据、测试跳过或不完整覆盖都不能用于写入完整基线。快速检查即使所有回放通过，仍需与已测试的源码和运行环境元数据一致，才能得到 `QUICK_CHECK_PASSED`。
+
+### 视频专项验证
+
+FFmpeg 参数和解码告警解析可在无相机、无子进程的测试组中核对。另在安装了视频依赖和 FFmpeg 6+ 的环境执行 `data/runtime-venv/bin/python -B -m unittest discover -s tests -p "test_ffmpeg_capture.py"`。该专项使用仓库合成 HEVC 视频，在临时副本中分别破坏整包和半包，对照同一时间戳的完好帧摘要，检查预览、识别隔离和关键帧恢复。缺少解码工具时须单独报告跳过。此项没有验证真实 RTSP 链路或人员检测准确率。
 
 实机测试另记录型号/固件、实际运行源码、地图与现场条件、执行者、任务边界、真实反馈和保存结果。协议 ACK、UI 出现路线、原生命中、地图点数增加或“服务已启动”，都不能单独作为行走完成或地图精度提高的证据。
 
