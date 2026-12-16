@@ -196,7 +196,7 @@ mapSelect=function(){
 renderRoutes=function(){
  const selected=selectedMap(),key=selected&&logicalMapKey(selected);
  const routes=S.routes.filter(r=>{const m=S.maps.find(m=>m.id===r.map_id);return m&&(page!=='motion'||logicalMapKey(m)===key);});
- const markup=routes.map(r=>`<div class="route-row"><div><strong>${esc(r.name)}</strong><small>${esc(patrolBrief(r.points,r.options))}${r.options?.engine!=='gos'&&(!r.options?.disconnect_policy||r.options.disconnect_policy==='stop')?' · 断联无法保证立即停车':''}${page==='tasks'?' · '+esc(S.maps.find(m=>m.id===r.map_id)?.name):''}</small></div><div><button class="btn small" data-route-load="${esc(r.id)}">编辑</button><button class="btn small" data-route-run="${esc(r.id)}">执行</button><button class="btn small ghost" data-route-delete="${esc(r.id)}" aria-label="删除路线">×</button></div></div>`).join('')||empty('已保存路线',page==='motion'&&navIntent==='goal'?'单个目标可以直接执行，再添加航点可设置巡检路线。':'点击地图添加航点，然后保存路线。','navigation');const list=$('#route-list');if(list&&list._routeMarkup!==markup){list.innerHTML=markup;list._routeMarkup=markup;}
+ const markup=routes.map(r=>`<div class="route-row"><div><strong>${esc(r.name)}</strong><small>${esc(patrolBrief(r.points,r.options,true))}${page==='tasks'?' · '+esc(S.maps.find(m=>m.id===r.map_id)?.name):''}</small></div><div><button class="btn small" data-route-load="${esc(r.id)}">编辑</button><button class="btn small" data-route-run="${esc(r.id)}">执行</button><button class="btn small ghost" data-route-delete="${esc(r.id)}" aria-label="删除路线">×</button></div></div>`).join('')||empty('已保存路线',page==='motion'&&navIntent==='goal'?'单个目标可以直接执行，再添加航点可设置巡检路线。':'点击地图添加航点，然后保存路线。','navigation');const list=$('#route-list');if(list&&list._routeMarkup!==markup){list.innerHTML=markup;list._routeMarkup=markup;}
 };
 // View changes only replace the observation surface. The route draft stays mounted.
 const patrolViewByMode={demo:'front',live:'front'};
@@ -292,11 +292,7 @@ function forgetRouteDrafts(message){
 function selectRouteDraft(id,route=null){
  const key=routeDraftKey(id,route);
  const saved=S.routes.find(r=>r.id===route&&r.map_id===id);
- const options=structuredClone(saved?.options||{});
- if(!options.explicit_execution){
-  options.engine=patrolNeedsGos(saved?.points||[],options.collectors)?'gos':'native';
-  options.disconnect_policy='stop';
- }
+ const options=structuredClone(patrolExecutionOptions(saved?.points||[],saved?.options));
  if(!routeDrafts.has(key)){
   routeDrafts.set(key,{key,map_id:id,id:route,name:saved?.name||'新路线',points:structuredClone(saved?.points||[]),fingerprint:saved?.fingerprint||S.maps.find(m=>m.id===id)?.fingerprint,
    options,collectionFields:options.collectors||[],edited:false,advanced:false});
@@ -429,12 +425,22 @@ function patrolConflict(rows,options){
   return {message:'原厂自主导航仅支持低速和敏捷平地，请调整行走参数。'};
  return null;
 }
-function patrolBrief(rows,options={}){
+// Legacy records may still contain unconfirmed engine and policy fields.
+// Match navigation_request when listing, editing and executing a saved route.
+function patrolExecutionOptions(rows,options={}){
+ const explicit=options?.explicit_execution===true;
+ const engine=explicit&&options.engine|| (patrolNeedsGos(rows,options?.collectors)?'gos':'native');
+ const disconnect_policy=explicit&&options.disconnect_policy||'stop';
+ return {...options,engine,disconnect_policy};
+}
+function patrolBrief(rows,options={},saved=false){
+ options=patrolExecutionOptions(rows,options);
  const collectors=options.collectors||[],stations=rows.filter(p=>p.station_action).length;
- const engine=options.explicit_execution?options.engine:patrolNeedsGos(rows,collectors)?'gos':'native';
+ const engine=options.engine;
  const names=collectors.map(c=>c.kind==='people_count'?({front:'前视人数',rear:'后视人数',ball:'球机人数'})[c.camera]||'人数统计':'物联网读数');
  return [rows.length+' 个航点',patrolEngineNames[engine]||'原厂导航',patrolPolicyName(engine,options.disconnect_policy),
-  options.pause_at_point?'任务航点暂停':'自动接续',stations?'到点采集 '+stations+' 处':'',...names].filter(Boolean).join(' · ');
+  options.pause_at_point?'任务航点暂停':'自动接续',stations?'到点采集 '+stations+' 处':'',...names,
+  saved&&engine!=='gos'&&options.disconnect_policy==='stop'?'断联无法保证立即停车':''].filter(Boolean).join(' · ');
 }
 function navigationIntent(){
  const options=routeOptions();

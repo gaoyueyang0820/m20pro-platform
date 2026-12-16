@@ -184,6 +184,16 @@ test('old platform replies and timer callbacks cannot overwrite a newer device o
  assert.equal(f.c.stateFresh(),false);
  assert.deepEqual(f.calls.map(r=>[r.payload.forward,r.payload.connection_generation]),[[.5,1],[0,1]]);
 });
+test('a device switch that blocks rendering beyond the telemetry deadline expires before control returns',()=>{
+ const f=driveFixture();f.apply(1);
+ f.c.render=()=>f.advance(2001);
+ assert.equal(f.apply(2,{connection_generation:2}),false);
+ assert.equal(f.c.stateFresh(),false);
+ f.press(false);
+ assert.equal(f.calls.length,0);
+ assert.equal(f.apply(3,{connection_generation:2}),true);
+ assert.equal(f.c.stateFresh(),true);
+});
 test('a late failed velocity response cannot stop a subsequent intentional press',async()=>{
  const f=driveFixture();f.apply(1);let fail;
  f.c.api=(path,payload)=>{f.calls.push({path,payload});return f.calls.length===1?new Promise((_,reject)=>{fail=reject;}):Promise.resolve();};

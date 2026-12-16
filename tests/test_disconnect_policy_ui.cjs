@@ -121,6 +121,40 @@ test('ordinary native stop explains the loss of a computer link before dispatch'
  assert.match(f.messages['disconnect-policy-help'],/NOS 驻机停车.*GOS 机载寻路/);
  assert.doesNotMatch(f.messages['disconnect-policy-help'],/原地停下/);
 });
+test('the active trip always shows its own points, executor and policy even with a different draft',()=>{
+ const f=setup({available:true});
+ f.context.points=[];
+ const nav=f.context.S.nav={status:'cancelling',execution_state:'stop_unconfirmed',stop_executor:'desktop',
+  disconnect_policy:'stop',route:{points:[{}],options:{engine:'gos'}}};
+ f.context.render();
+ assert.match(f.messages['route-summary'],/当前任务 · 1 个航点 · 原厂导航 · 电脑请求停车/);
+ assert.match(f.messages['disconnect-policy-help'],/无法保证立即停车/);
+ assert.doesNotMatch(f.messages['disconnect-policy-help'],/GOS|5 秒/);
+ assert.equal(f.engine.value,'gos');
+ Object.assign(nav,{status:'paused',execution_state:'paused',engine:'resident',stop_executor:'nos',disconnect_policy:'return'});
+ f.context.update();
+ assert.match(f.messages['route-summary'],/1 个航点.*原路返回/);
+ assert.match(f.messages['disconnect-policy-help'],/NOS/);
+ f.engine.value='native';
+ Object.assign(nav,{status:'running',stop_executor:'gos',disconnect_policy:'stop',pause_at_point:true});
+ f.context.update();
+ assert.match(f.messages['route-summary'],/GOS.*任务航点暂停/);
+ assert.match(f.messages['disconnect-policy-help'],/中断 5 秒/);
+ f.context.S.online=false;f.context.update();
+ assert.match(f.messages['navigation-executor-status'],/任务状态待更新/);
+ f.context.S.online=true;nav.status='completed';f.context.update();
+ assert.match(f.messages['route-summary'],/编辑路线 · 0 个航点 · 原厂导航/);
+});
+test('missing execution feedback cannot borrow a disconnect guarantee from a draft or demo',()=>{
+ const f=setup({available:true});
+ f.context.S.nav={status:'running',route:{points:[{},{}]}};
+ f.context.render();
+ assert.match(f.messages['route-summary'],/2 个航点 · 断联策略待确认/);
+ assert.doesNotMatch(f.messages['disconnect-policy-help'],/GOS|NOS/);
+ f.context.S.mode='demo';f.context.update();
+ assert.match(f.messages['route-summary'],/2 个航点 · 离线演示/);
+ assert.doesNotMatch(f.messages['disconnect-policy-help'],/GOS|NOS/);
+});
 test('docking and collection conflicts hold in either order without overwriting the draft',()=>{
  for(const dockingFirst of [true,false]){
   const f=setup({available:true});f.engine.value='native';

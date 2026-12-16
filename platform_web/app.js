@@ -103,6 +103,7 @@ function applyPlatformState(data,id,started){
  if(typeof sdkMotionAllowed==='function'&&!sdkMotionAllowed())sdkVelocityStop();
  if(first){first=false;renderNav();render();}
  else if(changed)render();
+ if(performance.now()>=deadline){invalidatePlatformState(id);return false;}
  update();
  return true;
 }
@@ -234,7 +235,16 @@ function diagnostics(){
  <div class="section-gap">${card('故障演练与历史',`<div class="card-pad"><details open class="compatibility-tools"><summary>故障演练（仅演示模式）</summary><p class="help">故障演练仅用于演示模式，模拟注入或清除不作用于实机；实机故障以设备反馈为准。</p><div class="form-grid">${select('演示错误','inject-code',[[32769,'0x8001 · 电机温度预警'],[32786,'0x8012 · 关节通信超时'],[33026,'0x8102 · 低电量预警'],[41747,'0xA313 · 定位持续异常']])}${field('部件位图 / 十进制','inject-component',33,'number')}</div><div class="section-gap">${btn('注入演示故障','inject-fault','','',!demo)}${btn('清除演示故障','clear-demo','','',!demo)}</div></details></div><div id="fault-history"></div>`,'refresh')}</div>`;
 }
 function settings(){return heading(btn('设备维护','maintenance-modal','','settings')+btn('导出工作区','export','','download'))+`<div class="settings-grid"><div class="stack">${card('机器人连接',`<form id="connection-form" class="card-pad">${select('运行模式','connect-mode',[['demo','本地演示 · 不发送机器人数据'],['live','实机 · basic_server UDP']])}<div class="form-grid">${field('AOS IP 地址','robot-ip',S.ip||'10.21.31.103')}${field('UDP 端口','robot-port',30000,'number')}</div><button type="submit" class="btn primary wide section-gap">${icon('link')} 应用连接</button><p class="help">填写机器人地址后连接，状态会自动更新。</p></form>`,'link')}${card('扩展通道',`<form id="settings-form" class="card-pad">${field('SDK 关节代理','sdk-url',S.config.sdk,'url','推荐 SSH 隧道：http://127.0.0.1:8091')}${field('NVIDIA 训练工作站代理','train-url',S.config.train,'url','推荐 SSH 隧道：http://127.0.0.1:8092')}${field('NOS 地图与服务代理','nos-url',S.config.nos,'url','推荐 SSH 隧道：http://127.0.0.1:8093')}<button class="btn primary wide" type="submit">保存本次连接设置</button><p class="help">代理令牌通过服务端 M20_BRIDGE_TOKEN 配置，不存入浏览器。URL 本次会话有效，可通过 M20_SDK_URL / M20_TRAIN_URL / M20_NOS_URL 固定。</p></form>`,'settings')}</div><div class="stack">${card('功能接入一览',`<div class="card-pad" id="capability-list"></div>`,'tasks')}${card('运行说明',`<div class="card-pad"><p class="help">连接后可使用驾驶、导航、建图和视觉功能。SDK 与训练服务在各自页面配置。</p>${kv('日常运动','basic_server：RL 状态 17')}${kv('关节控制','独立 SDK 代理 / 校准坐标')}${kv('强化学习','Isaac Lab + RSL-RL / NVIDIA')}${kv('三维模型','本地 M20 URDF + STL')}<div class="divider"></div><a href="/docs" target="_blank" rel="noopener">查看平台 API 文档 ${icon('arrow')}</a><p class="help">连接与维护步骤见使用文档。硬急停请使用机器人上的实体按钮。</p></div>`,'file')}</div></div>`;}
-function render(){if(viewer){viewer.dispose();viewer=null;}drafts={};$('#breadcrumb').textContent=pages[page][0];const crumbModule=document.getElementById('crumb-module');if(crumbModule)crumbModule.textContent=currentModule().name;$('#main').innerHTML=({overview,motion,joints,navigation:navPage,maps:mapsPage,tasks,training,sensors,vision,diagnostics,settings,sdk:sdkPage,autonomy:autonomyPage})[page]();if(page==='settings'&&$('#connect-mode'))$('#connect-mode').value=S.mode;if(page==='joints')renderJointSliders();const ppeCamera=$('#ppe-camera');if(ppeCamera&&S.ppe.enabled)ppeCamera.value=S.ppe.camera;if(['motion','maps'].includes(page)){renderPoints();drawMap();}if(['overview','joints'].includes(page))setupViewer();if(page==='diagnostics')renderCatalog();if(page==='training')fetchTraining();update();}
+function render(){
+ // The overview has no connection-specific form. Repaint telemetry without
+ // tearing down and recreating the URDF renderer on every connection change.
+ drafts={};
+ if(page==='overview'&&viewer&&$('#overview-source')&&$('#robot-view canvas')){
+  update();
+  return;
+ }
+ if(viewer){viewer.dispose();viewer=null;}
+ $('#breadcrumb').textContent=pages[page][0];const crumbModule=document.getElementById('crumb-module');if(crumbModule)crumbModule.textContent=currentModule().name;$('#main').innerHTML=({overview,motion,joints,navigation:navPage,maps:mapsPage,tasks,training,sensors,vision,diagnostics,settings,sdk:sdkPage,autonomy:autonomyPage})[page]();if(page==='settings'&&$('#connect-mode'))$('#connect-mode').value=S.mode;if(page==='joints')renderJointSliders();const ppeCamera=$('#ppe-camera');if(ppeCamera&&S.ppe.enabled)ppeCamera.value=S.ppe.camera;if(['motion','maps'].includes(page)){renderPoints();drawMap();}if(['overview','joints'].includes(page))setupViewer();if(page==='diagnostics')renderCatalog();if(page==='training')fetchTraining();update();}
 function paintRobotAttitude(){
  const overview=page==='overview'||page==='motion';
  const demo=!stateUnavailable&&S.mode==='demo';

@@ -12,8 +12,7 @@
  const draftIssue=()=>typeof patrolButtonBlock==='function'?patrolButtonBlock():'';
  const currentOptions=id=>{
   const route=S.routes?.find(r=>r.id===id);
-  const options=route?.options||{};
-  return options.explicit_execution===true?options:{...options,engine:routeExecutor(route?.points||[],{collectors:options.collectors}),disconnect_policy:'stop'};
+  return patrolExecutionOptions(route?.points||[],route?.options);
  };
  const routeSignature=id=>{const r=S.routes?.find(r=>r.id===id);return r?JSON.stringify([r.id,r.points,r.options]):'';};
  const selection=()=>JSON.stringify([mapId,routeId,typeof mapLibrary==='undefined'?null:mapLibrary.active]);

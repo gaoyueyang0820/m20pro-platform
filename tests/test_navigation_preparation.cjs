@@ -73,6 +73,20 @@ test('saved patrol passes its configured native engine and return policy',async(
  const request=f.calls.find(call=>call.path==='/api/nav/start').data;
  assert.equal(request.engine,'native');assert.equal(request.disconnect_policy,'return');assert.equal(request.explicit_execution,true);
 });
+test('saved route cards and requests agree when legacy engine or return fields were never confirmed',async()=>{
+ const f=fixture(),route=f.ctx.S.routes[0];
+ route.options={...route.options,engine:'gos',disconnect_policy:'return'};
+ const brief=f.ctx.patrolBrief(route.points,route.options,true);
+ assert.match(brief,/原厂导航.*电脑请求停车.*断联无法保证立即停车/);
+ assert.doesNotMatch(brief,/原路返回|GOS/);
+ await f.ctx.runRoute(route.id);
+ const request=f.calls.find(call=>call.path==='/api/nav/start').data;
+ assert.equal(request.engine,'native');assert.equal(request.disconnect_policy,'stop');
+ assert.equal(route.options.disconnect_policy,'return');
+ const gos=f.ctx.patrolBrief([{type:1,station_action:{camera:'ball'}}],route.options,true);
+ assert.match(gos,/GOS 机载寻路.*GOS 机载请求停车/);
+ assert.doesNotMatch(gos,/电脑请求停车|原路返回/);
+});
 test('unavailable native continuation leaves the draft or saved route intact before preparation',async()=>{
  for(const draft of [false,true]){
   const f=fixture(),options={nav_mode:1,speed:1,engine:'native',disconnect_policy:'return',explicit_execution:true};
