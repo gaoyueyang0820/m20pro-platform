@@ -80,7 +80,17 @@
    S?.online!==true?'等待连接机器人':docking?'含充电航点 · 原厂自动回充':
    engine==='native'?'':gos?.available?'GOS 机载寻路已就绪':gos?.message||'正在核对 GOS 机载寻路服务';
   text('route-summary',task?.summary??((S.nav?.route?'编辑路线 · ':'')+patrolBrief(points,options)));
-  text('navigation-executor-status',task?.status??status);
+  text('navigation-executor-status',task?.status??(S.mode==='demo'||!S.online?'':status));
+  const policyDetails=$('#trip-policy');
+  if(policyDetails){
+   const actual=S.nav||{},owner=actual.stop_executor||actual.executor;
+   const source=task?owner||(actual.engine==='platform'?'desktop':'unknown'):
+    engine==='gos'?'gos':policy==='stop'||issue?.policy?'desktop':'nos';
+   policyDetails.hidden=S.mode==='demo'&&!!task;
+   const summary={desktop:'电脑断联时无法保证立即停车',gos:'心跳中断 5 秒后由 GOS 请求停车',
+    nos:'断联后由 NOS 执行所选策略',unknown:'断联策略待确认'};
+   text('route-risk',summary[source]||summary.unknown);
+  }
   let help='';
   if(engine==='gos')help='电脑心跳中断 5 秒后，GOS 机载服务请求停车。';
   else if(policy==='stop')help='电脑请求停车。电脑与机器人断联时，无法保证立即停车。可选 NOS 驻机停车或 GOS 机载寻路。';

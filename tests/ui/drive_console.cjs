@@ -75,6 +75,7 @@ module.exports=async function checkDriveConsole(browser,port){
   await p.locator('#route-name').fill('跨页草稿');
   await p.locator('#route-navigation-engine').selectOption('gos');
   await p.locator('#route-arrival').selectOption('pause');
+  await p.locator('#patrol-collection>summary').click();
   await p.locator('[data-collector="people_count"] [data-collector-enable]').check();
   const payload=()=>p.evaluate(()=>routePayload());
   const draft=await payload();
@@ -93,7 +94,10 @@ module.exports=async function checkDriveConsole(browser,port){
   assert.ok(await ui('start-nav').isDisabled());
   await ui('apply-required-stop').click();
   assert.equal(await p.locator('#disconnect-policy').inputValue(),'stop');
+  assert.match(await p.locator('#route-risk').innerText(),/无法保证立即停车/);
+  await p.locator('#route-risk').click();
   assert.match(await p.locator('#disconnect-policy-help').innerText(),/无法保证立即停车/);
+  await p.locator('#route-risk').click();
   await state({nav:{status:'cancelling',execution_state:'stop_unconfirmed',route:{points:[{}]}}});
   assert.match(await p.locator('#route-summary').innerText(),/当前任务 · 1 个航点 · 离线演示/);
   assert.match(await p.locator('#nav-feedback').innerText(),/0 \/ 1/);

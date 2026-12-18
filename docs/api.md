@@ -164,7 +164,7 @@ POST /api/train/preview {kind,task,envs,iterations,seed,checkpoint?}
 POST /api/train/start {同 preview}
 POST /api/train/stop {id}
 GET  /video/front、/video/rear、/video/ppe
-POST /api/ppe/start {camera:front|rear}
+POST /api/ppe/start {camera:front|rear|both}
 POST /api/ppe/stop {}
 POST /api/faults/inject {code,component}       仅演示
 POST /api/faults/clear-demo {}                 仅演示
@@ -229,8 +229,8 @@ SDK `/status` 增加 environment：ready、stage、message、workspace、input�
 - `GET /api/vision/models`：人员与 PPE 权重是否存在、来源、许可、哈希和类别说明；`/api/platform` 中同样返回 `vision_models`。
 - `POST /api/vision/check {kind: "person" | "ppe"}`：后台任务在服务器本机运行对应预训练模型，输入是随包的公开样例，不访问机器人相机。返回 `job_id`，完成后包含实际检测框、分类计数、单次推理耗时和结果图片地址。
 - `GET /api/vision/check-image/<id>`：本机样例检测结果 JPEG；适用平台现有访问范围。
-- `GET /api/ppe/frame?after=<sequence>`：最新 PPE 检测画面，包含 `X-Frame-Sequence` 与 `X-Frame-Age`，不积压历史帧。仍保留 `/video/ppe` 兼容入口。
-- `POST /api/ppe/start {camera: "front" | "rear"}` / `POST /api/ppe/stop`：使用随包 `models/ppe.pt`，或用户显式设置的 `M20_PPE_MODEL` / `--ppe-model`。模型必须包含 Hardhat、NO-Hardhat、Person 类别。演示模式不会连接机器人相机。
+- `GET /api/ppe/frame?camera=front&after=<sequence>` 按镜头提供最新 PPE 检测画面。可选 front 或 rear，省略时取当前检测相机。包含 `X-Frame-Sequence` 与 `X-Frame-Age`，不积压历史帧。仍保留 `/video/ppe` 兼容入口。
+- `POST /api/ppe/start {camera: "front" | "rear" | "both"}` / `POST /api/ppe/stop`：使用随包 `models/ppe.pt`，或用户显式设置的 `M20_PPE_MODEL` / `--ppe-model`。模型必须包含 Hardhat、NO-Hardhat、Person 类别。平台快照的 `ppe.cameras.front` 与 `ppe.cameras.rear` 分别返回 `fresh`、`counts` 和错误状态。只在该路 `fresh` 为真时展示分类计数。演示模式不会连接机器人相机。
 
 人员跟随默认 `models/yolo11n.pt`，自定义路径仍可覆盖。模型和图像在本机运行，不接入来源项目的邮件、Webhook 或云端推理服务。
 
@@ -251,7 +251,7 @@ SDK `/status` 增加 environment：ready、stage、message、workspace、input�
 
 - `POST /api/people`：`action` 为 `start`、`pause`、`resume`、`reset`、`stop` 或 `configure`。启动参数 `camera` 为 front/rear，`conf` 为 0.1–0.9（默认 0.3）。切换相机需先停止，重新启动会开始新一轮。
 - `/api/status.people_counts` 返回 `current`（过期/暂停时 null）、`peak`、`total_tracks`、`enabled`、`paused`、`fresh`、`fps`、`infer_ms`、`age` 等。累计值是轨迹数量，不是身份去重人数。
-- `GET /api/people/frame?after=<sequence>`：共享的最新带框 JPEG；含 `X-Frame-Sequence`、`X-Frame-Age`。
+- `GET /api/people/frame?after=<sequence>` 提供共享的最新带框 JPEG，包含 `X-Frame-Sequence` 和 `X-Frame-Age`。驾驶页还会带上 `camera` 与 `session_started`，取自同一份 `people_counts`。后台每次唤醒都核对镜头和统计轮次，不匹配时不交付图像。旧客户端可省略这两个参数。
 - `GET /api/people/snapshot`：下载新鲜统计画面，不保存陈旧画面冒充实时截图。
 - `POST /api/vision/check` 传 `{"kind":"counting"}` 可在未连接机器人时使用附带公开图片验证 YOLO12n。
 

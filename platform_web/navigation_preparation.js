@@ -2,7 +2,7 @@
 // Explicit start actions only. Map preview and status polling never initialize
 // localization or start motion. The server still validates every final request.
 (()=>{
- let pending=null,generation=0,notice='';
+ let pending=null,generation=0,notice='',revocationPending=false;
  const supported=s=>s?.navigation_preparation?.client_intent_protocol===1;
  const cancelled=()=>Object.assign(new Error('导航准备已取消'),{navigationPreparationCancelled:true});
  const connection=s=>JSON.stringify([s?.mode,s?.ip,s?.server_instance,s?.connection_generation]);
@@ -39,13 +39,13 @@
    const sent=fetch('/api/nav/intent/cancel',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(t.clientRequest),keepalive:true})
     .then(async response=>{const result=await response.json();if(!response.ok||result.ok===false)throw Error(result.err||'撤销未获确认');return result;});
    const result=await Promise.race([sent,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('等待撤销确认超时')),8000);})]);
-   if(generation===cancelGeneration&&!pending){notice=result.status==='cancelling'?'已请求停止本次导航，等待实际停稳反馈':'本次导航启动意图已撤销';paintGoalPlan();paint();}
+   if(generation===cancelGeneration&&!pending){revocationPending=false;notice=result.status==='cancelling'?'已请求停止本次导航，等待实际停稳反馈':'本次导航启动意图已撤销';paintGoalPlan();paint();}
   }catch(error){
    if(generation===cancelGeneration&&!pending){notice='本次导航撤销尚未获确认：'+error.message+'；请核对任务状态或按停止';toast(notice,true);paintGoalPlan();paint();}
   }finally{clearTimeout(timer);}
  }
  function cancel(message='已取消后续自动开始；已经提交的定位搜索可能仍在进行'){
-  const old=pending;generation++;pending=null;
+  const old=pending;generation++;pending=null;revocationPending=!!old?.startDispatched;
   if(old){old.readAbort?.abort();if(old.kind==='goal')goalSubmitting=false;notice=old.startDispatched?'正在撤销本次导航启动并核对停止状态…':message;paintGoalPlan();paint();if(old.startDispatched)return revokeStart(old,generation);}
   else notice='';
  }
@@ -92,10 +92,19 @@
    }
   }
   if(busy){for(const name of ['pause-nav','cancel-nav']){const b=$(`[data-ui="${name}"]`);if(b)b.disabled=false;}}
+  // New task feedback supersedes old draft notices. Never hide an
+  // unconfirmed revocation while a submitted intent is being reconciled.
+  const active=['running','paused','cancelling','stopping'].includes(S.nav?.status)||S.nav?.execution_state==='stop_unconfirmed';
+  if(!pending&&active&&!revocationPending)notice='';
   const message=pending?.message||notice;
   if(goal&&message)text('goal-plan-status',message);
   const host=$('#nav-feedback')||$('#task-current');
   if(host){let label=$('#navigation-preparation-status');if(!label&&message){label=document.createElement('p');label.id='navigation-preparation-status';label.className='help';label.setAttribute('role','status');host.prepend(label);}if(label){label.hidden=!message;label.textContent=message;}}
+  if(typeof paintTripControls==='function'){
+   paintRouteReadiness();paintTripControls();
+   const messageLine=$('#navigation-preparation-status'),goalLine=$('#goal-plan-status');
+   if(messageLine&&goal&&goalLine&&!goalLine.hidden&&goalLine.textContent===message)messageLine.hidden=true;
+  }
  }
  async function request(t,path,data,timeout=5000){
   guard(t);const controller=new AbortController();t.readAbort=controller;
@@ -146,7 +155,7 @@
   if(S.mapping||S.autonomy?.active||['running','cancelling'].includes(S.nav?.status))throw Error('请先结束当前建图或运动任务');
   const words=crypto.getRandomValues(new Uint32Array(4));
   const clientRequest={client_intent:'nav-'+Array.from(words,v=>v.toString(16).padStart(8,'0')).join(''),server_instance:S.server_instance,connection_generation:S.connection_generation};
-  notice='';const t={kind,...extra,clientRequest,generation:++generation,page,hash:location.hash,connection:connection(S),selection:selection(),phase:'checking',message:'正在检查连接、地图和定位'};
+  revocationPending=false;notice='';const t={kind,...extra,clientRequest,generation:++generation,page,hash:location.hash,connection:connection(S),selection:selection(),phase:'checking',message:'正在检查连接、地图和定位'};
   pending=t;if(kind==='goal'){goalSubmitting=true;invalidateGoalPlan();}paintGoalPlan();paint();return t;
  }
  async function finish(t,operation){
@@ -323,6 +332,7 @@
    notice='';toast(result.message||'临时巡检已提交，等待导航反馈');await fetchState();return result;
   });
  };
+ ui['cancel-preparation']=()=>cancel('已撤销本次准备，不会自动执行导航');
  const previousPaint=paintGoalPlan;paintGoalPlan=function(...args){previousPaint.apply(this,args);paint();};
  const previousUpdate=update;update=function(...args){if(pending&&!current(pending))cancel('连接、目标或页面已变化，已取消后续自动开始');previousUpdate.apply(this,args);paint();};
  const previousRender=render;render=function(...args){if(pending&&!current(pending))cancel('已离开本次导航准备，已取消后续自动开始');previousRender.apply(this,args);paint();};
@@ -342,5 +352,5 @@
  window.addEventListener('pagehide',()=>{if(pending?.startDispatched)pending.background=true;else cancel('已离开页面，撤销尚未提交的导航准备');});
  // Expose cancellation/status for diagnostics; no programmatic start API.
  window.M20NavigationPreparation={cancel,cancelBeforeDispatch(message){if(pending&&!pending.startDispatched)cancel(message);},
-  get state(){return pending?{kind:pending.kind,phase:pending.phase,message:pending.message}:null;}};
+  get state(){return pending?{kind:pending.kind,phase:pending.phase,message:pending.message,submitted:!!pending.startDispatched}:null;}};
 })();

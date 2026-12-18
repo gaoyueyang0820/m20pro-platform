@@ -113,11 +113,19 @@ class FrameHTTPTests(unittest.TestCase):
         old=web.APP
         with tempfile.TemporaryDirectory() as directory:
             web.APP=web.Platform(Store(Path(directory)/'workspace.json'));web.TOKEN=None;web.ACCESS=None
-            web.APP.people=NS(frame=lambda **kw:(9,b'jpeg-bytes',.05),status=lambda:{})
+            calls=[]
+            def latest(**kw):
+                calls.append(kw)
+                return 9,b'jpeg-bytes',.05
+            web.APP.people=NS(frame=latest,status=lambda:{})
             server=web.ThreadingHTTPServer(('127.0.0.1',0),web.Handler);t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
             try:
                 with urlopen('http://127.0.0.1:%d/api/people/snapshot'%server.server_port,timeout=3) as response:
                     self.assertIn('attachment',response.headers['Content-Disposition']);self.assertEqual(response.headers['X-Frame-Sequence'],'9');self.assertEqual(response.read(),b'jpeg-bytes')
+                with urlopen('http://127.0.0.1:%d/api/people/frame?after=8&camera=rear&session_started=1234.25'%server.server_port,timeout=3) as response:
+                    self.assertEqual(response.read(),b'jpeg-bytes')
+                    self.assertEqual(calls[-1],dict(after=8,timeout=1,camera='rear',session_started=1234.25))
+                self.assertIsNone(calls[0]['camera'])
             finally:server.shutdown();server.server_close();web.APP.hub.close();web.APP=old
 
 if __name__=='__main__':unittest.main()

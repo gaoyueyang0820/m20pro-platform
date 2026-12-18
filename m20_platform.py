@@ -1988,7 +1988,12 @@ class Handler(original.Handler):
         finally:feed.unsubscribe()
 
     def _people_frame(self,query,snapshot=False):
-        packet=APP.people.frame(after=int(query.get('after',['-1'])[0]),timeout=1)
+        camera=query.get('camera',[None])[0]
+        started=query.get('session_started',[None])[0]
+        if camera is not None and camera not in ('front','rear'):raise ValueError('请选择前视或后视')
+        if started is not None:started=number(started,0,1e12)
+        packet=APP.people.frame(after=int(query.get('after',['-1'])[0]),timeout=1,
+                                camera=camera,session_started=started)
         if not packet:return self._json(dict(ok=False,err=APP.people.status().get('error') or '人数统计没有最新画面，请启动或继续统计'),409)
         seq,jpeg,age=packet
         self.send_response(200);self.send_header('Content-Type','image/jpeg');self.send_header('Content-Length',str(len(jpeg)))

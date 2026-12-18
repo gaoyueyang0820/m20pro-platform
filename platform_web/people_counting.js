@@ -4,7 +4,6 @@ const peopleVision=vision;
 vision=function(){
  const el=document.createElement('div');el.innerHTML=peopleVision();
  const slot=el.querySelector('[data-vision-pane="people"]');if(slot)slot.innerHTML=peoplePanel();
- const start=el.querySelector('[data-ui="ppe-start"]'),stop=el.querySelector('[data-ui="ppe-stop"]');if(start)start.innerHTML=icon('play')+'启动安全帽识别';if(stop)stop.innerHTML=icon('stop')+'停止安全帽识别';
  return el.innerHTML;
 };
 let peoplePreview=null;
@@ -35,7 +34,7 @@ function paintPeople(){
  text('people-current',c.fresh?c.current:'—');text('people-peak',c.peak??0);text('people-total',c.total_tracks??0);
  text('people-performance',`${c.fps||0} 统计帧/秒 · ${c.infer_ms||0} ms / 次 · YOLO12n + BoT-SORT`);
  text('people-note',c.error||(S.mode==='demo'?'机器人未连接，可先用图片检查人数。':c.paused?'统计已暂停，累计和峰值保留。':enabled?'正在统计所选画面；每次启动开始新一轮。':'请选择视角并开始统计。'));
- for(const [id,disabled] of [['people-start',S.mode==='demo'||enabled],['people-pause',!enabled],['people-stop',!enabled],['people-snapshot',!c.fresh]]){const el=$(`[data-ui="${id}"]`);if(el)el.disabled=disabled;}
+ for(const [id,disabled] of [['people-start',S.mode==='demo'||enabled||!robotReporting()],['people-pause',!enabled],['people-stop',!enabled],['people-snapshot',!c.fresh]]){const el=$(`[data-ui="${id}"]`);if(el)el.disabled=disabled;}
  const pause=$('[data-ui="people-pause"]');if(pause)pause.textContent=c.paused?'继续':'暂停';
  $('#people-camera').disabled=enabled;
  if(enabled)$('#people-camera').value=c.camera;

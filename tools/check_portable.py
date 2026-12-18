@@ -67,7 +67,7 @@ EXCLUDE_TESTS={
     'test_mapping_request_identity.MappingRequestIdentityTests.test_stop_waits_for_start_then_saves_same_capture':
         'Calls the host process inventory without a test-local proc fixture; outside portable effect scope.',
 }
-JS_TESTS=['test_disconnect_policy_ui.cjs','test_voice_control_ui.cjs','test_autonomy_ui.cjs','test_autonomy_map_view.cjs','test_navigation_preparation.cjs','test_navigation_diagnostics.cjs','test_goal_approach_ui.cjs','test_navigation_ui.cjs','test_cloud_ui.cjs','test_camera_player.cjs',
+JS_TESTS=['test_drive_vision_ui.cjs','test_disconnect_policy_ui.cjs','test_voice_control_ui.cjs','test_autonomy_ui.cjs','test_autonomy_map_view.cjs','test_navigation_preparation.cjs','test_navigation_diagnostics.cjs','test_goal_approach_ui.cjs','test_navigation_ui.cjs','test_cloud_ui.cjs','test_camera_player.cjs',
           'test_model_check_ui.cjs','test_navigation_status.cjs','test_pose_display.cjs','test_connection_roaming_ui.cjs','test_map_library_ui.cjs','test_map_library_review.cjs','test_map_workflows_review.cjs','test_connection_onboarding_ui.cjs','test_product_ui_copy.cjs']
 NATIVE_PROOFS=[
     'test_native_sensing.NativeSensingTests.test_random_frames_require_native_hit_and_exact_all_field_equality',

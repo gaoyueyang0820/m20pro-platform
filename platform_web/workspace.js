@@ -14,8 +14,6 @@ function driveConsolePanels(){
  };
 }
 
-ui['drive-vision']=()=>navigate('vision');
-
 let driveNetworkPoll=null;
 const driveNetworkScope=()=>JSON.stringify([S?.server_instance,S?.connection_generation,S?.mode,S?.ip]);
 function stopDriveNetworkPoll(){
@@ -57,6 +55,7 @@ document.addEventListener('visibilitychange',refreshDriveNetworkSignal);
 
 const cameraSessions=new Map();
 function cameraUnavailableReason(cam){
+ if(S?.mode==='live'&&(S.online===false||typeof stateFresh==='function'&&!stateFresh()))return '等待机器人连接';
  if(S?.basic?.Sleep===1)return '机器人已休眠，相机未开启；请唤醒后再查看画面';
  if(S?.device?.DevEnable?.Video?.[cam==='front'?'Front':'Back']===0)return (cam==='front'?'前视':'后视')+'相机回报关闭；请先恢复相机开启状态';
  return '';
@@ -132,7 +131,10 @@ cameraOpen=function(cam){
 for(const cam of ['front','rear'])ui['camera-close-'+cam]=()=>cameraClose(cam);
 ui['drive-camera-retry']=async()=>{
  if(S.mode!=='live')return;
- for(const cam of activeDriveCameras()){if(cameraUnavailableReason(cam))continue;await api('/api/camera/reconnect',{camera:cam},true);cameraOpen(cam);}
+ const scope=typeof connectionKey==='function'?connectionKey(S):null;
+ for(const cam of activeDriveCameras()){if(cameraUnavailableReason(cam))continue;await api('/api/camera/reconnect',{camera:cam},true);
+  if(page!=='motion'||scope!==null&&scope!==connectionKey(S))return;
+  if(activeDriveCameras().includes(cam))cameraOpen(cam);}
 };
 function paintCameraStatus(){
  if(!['motion','vision'].includes(page)||!S)return;
@@ -229,6 +231,7 @@ ui['apply-selected-map']=()=>{
 };
 const workspaceRender=render,workspaceUpdate=update;
 render=function(){
+ if(typeof driveVision!=='undefined')driveVision.resetPreview();
  for(const cam of ['front','rear'])cameraClose(cam);
  workspaceRender();
  if(page==='motion'){

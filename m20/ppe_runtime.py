@@ -202,7 +202,7 @@ class PPESources:
         primary = active[0] if active else self.requested[0]
         events = sorted((event for status in statuses.values() for event in status['events']),
                         key=lambda event: event.get('ts', 0), reverse=True)
-        camera_status = {key: {name: status.get(name) for name in ('enabled', 'fresh', 'det_count', 'last_infer_ms', 'error')}
+        camera_status = {key: {name: status.get(name) for name in ('enabled', 'fresh', 'det_count', 'counts', 'last_infer_ms', 'error')}
                          for key, status in statuses.items()}
         return dict(statuses[primary], enabled=bool(active), camera='both' if len(active) == 2 else primary,
                     cameras=camera_status, det_count=sum(statuses[key]['det_count'] for key in active), events=events[:20])

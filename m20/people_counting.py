@@ -172,10 +172,14 @@ class PeopleCounter:
             if feed:feed.unsubscribe()
             with self.condition:self.enabled=False;self.paused=False;self.condition.notify_all()
 
-    def frame(self,after=-1,timeout=1):
+    def frame(self,after=-1,timeout=1,*,camera=None,session_started=None):
         deadline=time.monotonic()+timeout
         with self.condition:
             while self.enabled and not self.paused:
+                # Recheck inside the condition on every wake. Another tab can
+                # change the camera or reset counts during the long poll.
+                if camera is not None and self.camera!=camera:return None
+                if session_started is not None and self.session_started!=session_started:return None
                 now=time.monotonic()
                 if self.jpeg and self.stamp and self.sequence!=after and self.stamp.current(1,now):
                     return self.sequence,self.jpeg,now-self.stamp.captured

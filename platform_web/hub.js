@@ -210,7 +210,7 @@ ui['cloud-background']=()=>{
 };
 
 function sdkPage(){
- return heading(btn('刷新状态','sdk-refresh','small','refresh')+btn('结束 SDK 控制','sdk-exit','danger','stop'))+operationPanel()+`<div class="sdk-steps" aria-label="SDK 操作步骤"><span><b>1</b>手柄开启 SDK 模式</span><span><b>2</b>连接服务</span><span><b>3</b>站起</span><span><b>4</b>策略行走</span><span><b>5</b>返回日常驾驶</span></div><section class="sdk-welcome card card-pad"><div><span class="eyebrow">SDK CONTROL</span><h2>SDK 控制</h2><p>先用手柄开启 SDK 模式，再连接。首次使用请安装运行环境。</p><div class="button-row">${btn('已开启 SDK，连接','sdk-connect','primary','play')}${btn('安装 SDK 环境','sdk-setup','','code')}</div></div><div id="sdk-environment" class="sdk-environment">正在检查工程</div></section><div class="sdk-console-grid">${card('SDK 控制',`<div class="card-pad"><div id="sdk-checks"></div><div class="sdk-state-actions">${btn('站起','sdk-stand')}${btn('策略行走','sdk-rl')}${btn('趴下','sdk-lie')}${btn('阻尼','sdk-damping')}</div><div class="sdk-motion"><div class="dpad"><button data-sdk-velocity="0,0,0.2" aria-label="SDK 左转">↶</button><button data-sdk-velocity="0.1,0,0" aria-label="SDK 前进">↑</button><button data-sdk-velocity="0,0,-0.2" aria-label="SDK 右转">↷</button><button data-sdk-velocity="0,0.1,0" aria-label="SDK 左移">←</button><button class="center" data-ui="sdk-velocity-stop">停止</button><button data-sdk-velocity="0,-0.1,0" aria-label="SDK 右移">→</button><span></span><button data-sdk-velocity="-0.1,0,0" aria-label="SDK 后退">↓</button><span></span></div><p class="help">站起后进入策略行走，再按住方向键移动；松开停止。</p></div>${kv('策略状态','—','sdk-policy-state')}${kv('控制来源','—','sdk-policy-source')}${kv('反馈','—','sdk-policy-fresh')}</div>`,'motion')}<div class="stack">${card('返回日常驾驶',`<div class="card-pad"><p>结束平台 SDK 控制，在手柄退出 SDK 后，点击下方返回。</p>${btn('手柄已退出，返回驾驶','sdk-return','','motion')}</div>`,'motion')}${card('关节与单腿',`<div class="card-pad"><p>进入关节页面可控制单腿、单关节和姿态。</p>${btn('打开关节控制','goto-joints','','joints')}<p class="help">独立关节动作需要吊架和关节校准。</p></div>`,'joints')}<details open class="card card-pad"><summary>工程配置与日志</summary><div class="button-row section-gap">${btn('SDK 日志','sdk-service-logs','small')}${btn('连接配置','goto-connections','small')}${btn('停止策略进程','sdk-policy-stop','small')}${btn('停止关节进程','sdk-direct-stop','small')}</div><div id="sdk-mode-observation"></div></details></div></div>`;
+ return heading(btn('刷新状态','sdk-refresh','small','refresh')+btn('结束 SDK 控制','sdk-exit','danger','stop'))+operationPanel()+`<div class="sdk-steps" aria-label="SDK 操作步骤"><span><b>1</b>手柄开启 SDK 模式</span><span><b>2</b>连接服务</span><span><b>3</b>站起</span><span><b>4</b>策略行走</span><span><b>5</b>返回日常驾驶</span></div><section class="sdk-welcome card card-pad"><div><h2>接入准备</h2><p>先用手柄开启 SDK 模式，再连接。首次使用请安装运行环境。</p><div class="button-row">${btn('已开启 SDK，连接','sdk-connect','primary','play')}${btn('安装 SDK 环境','sdk-setup','','code')}</div></div><div id="sdk-environment" class="sdk-environment">正在检查工程</div></section><div class="sdk-console-grid">${card('策略与运动',`<div class="card-pad"><div id="sdk-checks"></div><div class="sdk-state-actions">${btn('站起','sdk-stand')}${btn('策略行走','sdk-rl')}${btn('趴下','sdk-lie')}${btn('阻尼','sdk-damping')}</div><div class="sdk-motion"><div class="dpad"><button data-sdk-velocity="0,0,0.2" aria-label="SDK 左转">↶</button><button data-sdk-velocity="0.1,0,0" aria-label="SDK 前进">↑</button><button data-sdk-velocity="0,0,-0.2" aria-label="SDK 右转">↷</button><button data-sdk-velocity="0,0.1,0" aria-label="SDK 左移">←</button><button class="center" data-ui="sdk-velocity-stop">停止</button><button data-sdk-velocity="0,-0.1,0" aria-label="SDK 右移">→</button><span></span><button data-sdk-velocity="-0.1,0,0" aria-label="SDK 后退">↓</button><span></span></div><p class="help">站起后进入策略行走，再按住方向键移动；松开停止。</p></div>${kv('策略状态','—','sdk-policy-state')}${kv('控制来源','—','sdk-policy-source')}${kv('反馈','—','sdk-policy-fresh')}</div>`,'motion')}<div class="stack">${card('返回日常驾驶',`<div class="card-pad"><p>结束平台 SDK 控制，在手柄退出 SDK 后，点击下方返回。</p>${btn('手柄已退出，返回驾驶','sdk-return','','motion')}</div>`,'motion')}${card('关节与单腿',`<div class="card-pad"><p>进入关节页面可控制单腿、单关节和姿态。</p>${btn('打开关节控制','goto-joints','','joints')}<p class="help">独立关节动作需要吊架和关节校准。</p></div>`,'joints')}<details open class="card card-pad"><summary>工程配置与日志</summary><div class="button-row section-gap">${btn('SDK 日志','sdk-service-logs','small')}${btn('连接配置','goto-connections','small')}${btn('停止策略进程','sdk-policy-stop','small')}${btn('停止关节进程','sdk-direct-stop','small')}</div><div id="sdk-mode-observation"></div></details></div></div>`;
 }
 let sdkReadId=0,sdkDeadline=0,sdkSource='';
 function sdkMotionAllowed(){
@@ -254,6 +254,7 @@ for(const [key,state] of Object.entries({'sdk-stand':'stand','sdk-rl':'rl_contro
 let sdkMotionTimer=null,sdkVector=[0,0,0],sdkMotionRun=0;
 function sdkVelocityStop(force=false){
  if(!sdkMotionTimer&&force!==true)return;
+ if(sdkMotionTimer){motionPointer=null;$$('[data-sdk-velocity].pressed').forEach(b=>b.classList.remove('pressed'));}
  keys.clear();clearInterval(sdkMotionTimer);sdkMotionTimer=null;sdkMotionRun++;
  api('/api/sdk/policy/velocity',velocityPayload([0,0,0]),true).catch(()=>{});
 }
@@ -320,8 +321,6 @@ document.addEventListener('input',event=>{
  if(id==='cloud-grid')cloudViewer.style({grid:event.target.checked});
  if(id==='cloud-mono')cloudViewer.style({mono:event.target.checked});
 });
-document.addEventListener('pointerdown',event=>{const target=event.target.closest('[data-sdk-velocity]');if(!target)return;event.preventDefault();target.setPointerCapture(event.pointerId);sdkVelocityStart(target.dataset.sdkVelocity.split(',').map(Number));});
-for(const name of ['pointerup','pointercancel'])document.addEventListener(name,sdkVelocityStop);
 window.addEventListener('blur',sdkVelocityStop);document.addEventListener('visibilitychange',()=>{if(document.hidden)sdkVelocityStop();});
 setInterval(()=>{if(document.hidden)return;if(page==='settings')loadConnections().catch(()=>{});if(page==='sdk')loadSDK().catch(()=>{});},2000);
 
@@ -383,4 +382,3 @@ async function loadROSSensors(){
  finally{rosBusy=false;}
 }
 setInterval(()=>{if(document.hidden)return;if(page==='maps')loadLiveCloud();if(page==='sensors')loadROSSensors();},1200);
-

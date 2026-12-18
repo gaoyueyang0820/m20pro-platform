@@ -105,7 +105,7 @@ function paintGoalPlan(){
  const description=goalPlan?.plan_on_start?'目标已选定':goalPlan?.needs_local_plan?'GOS 将用机内雷达规划通路':valid?goalPlan.length_m+' 米 · '+Math.max(0,goalPlan.points.length-1)+' 个参考折点 · 到达朝向 '+(goalPlan.goal.yaw*180/Math.PI).toFixed(0)+'°':'等待规划';
  const message=!key?'在地图上选定目标':goalPlanBusy?'正在准备目标…':goalPlanError||description;
  const recovery=valid&&goalPlan.recovery?.required?` · 起点先平移退让 ${Math.round(goalPlan.recovery.recovery_distance_m*100)} 厘米再执行导航`:'';
- text('goal-plan-status',message+recovery+(valid&&S.mode==='live'?' · '+goalPlan.obstacle_note:''));
+ text('goal-plan-status',message+recovery+(valid&&S.mode==='live'&&goalPlan.obstacle_note?' · '+goalPlan.obstacle_note:''));
  paintGoalDiagnostics();
  const feedback=$('#nav-feedback');if(feedback&&S.nav.warning&&!feedback.querySelector('.nav-progress-warning')){const note=document.createElement('p');note.className='help nav-progress-warning';note.textContent=S.nav.warning;feedback.append(note);}
 }

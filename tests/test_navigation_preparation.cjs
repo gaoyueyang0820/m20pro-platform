@@ -357,3 +357,17 @@ test('a recoverable patrol planning conflict is handled before the final route s
  await f.ctx.runRoute('route');assert.equal(planned,2);assert.equal(f.calls.filter(r=>r.path==='/api/maps/localize-auto').length,1);
  assert.equal(f.calls.at(-1).path,'/api/nav/start');assert.equal(f.calls.at(-1).data.engine,'gos');
 });
+
+test('a newly reported active task removes old draft cancellation text',async()=>{
+ const f=fixture(),gate=deferred();f.ctx.S.pose.Location=0;
+ f.setResponder((path,data,options,previous)=>path==='/api/nav/plan'?gate.promise:previous(path));
+ const work=f.ctx.ui['go-goal']();await tick();
+ f.ctx.ui['cancel-preparation']();
+ const note=f.nodes.get('#navigation-preparation-status');
+ assert.ok(note);assert.match(note.textContent,/已撤销本次准备/);
+ f.ctx.S.nav={status:'cancelling',execution_state:'stop_unconfirmed'};f.ctx.update();
+ assert.equal(note.hidden,true);
+ gate.resolve({ok:true,plan_id:'obsolete'});await work;
+ assert.equal(started(f),false);
+ assert.ok(!paths(f).includes('/api/nav/cancel'));
+});

@@ -11,6 +11,8 @@ from m20.autonomy_runtime import PersonVision
 from m20.camera_streams import CameraFeed, FrameStamp
 from m20.desktop_patrol_counts import SharedPeopleSampler
 from m20.task_collectors import PeopleSampler
+from m20.people_counting import PeopleCounter
+from m20.ppe_runtime import PPESources
 
 
 class VisionClockTests(unittest.TestCase):
@@ -31,6 +33,42 @@ class VisionClockTests(unittest.TestCase):
     def publish(self,stamp,token=None):
         self.vision._publish(token or self.vision.quit,stamp,b'jpeg',[dict(box=[.2,.2,.4,.8],confidence=.9)])
         return self.vision.snapshot(image=True)
+
+    def test_people_frames_match_both_camera_and_current_counting_session(self):
+        counter=PeopleCounter(self.app)
+        counter.enabled=True
+        counter.camera='rear'
+        counter.session_started=12.5
+        counter.jpeg=b'frame'
+        counter.sequence=7
+        counter.stamp=self.stamp()
+        self.assertIsNone(counter.frame(camera='front',session_started=12.5,timeout=0))
+        self.assertIsNone(counter.frame(camera='rear',session_started=10.,timeout=0))
+        self.assertEqual(counter.frame(camera='rear',session_started=12.5,timeout=0)[:2],(7,b'frame'))
+        self.assertEqual(counter.frame(timeout=0)[1],b'frame')
+
+    def test_counter_rechecks_source_after_waking_from_wait(self):
+        counter=PeopleCounter(self.app)
+        counter.enabled=True
+        counter.camera='front'
+        counter.session_started=5.
+        def swap(timeout):
+            counter.camera='rear'
+            counter.session_started=8.
+            counter.stamp=self.stamp()
+            counter.jpeg=b'different view'
+        with patch.object(counter.condition,'wait',side_effect=swap):
+            self.assertIsNone(counter.frame(camera='front',session_started=5.))
+
+    def test_ppe_summary_exposes_class_counts_separately_for_both_cameras(self):
+        sources=PPESources(self.app)
+        def feed(n):
+            return NS(status=lambda:dict(enabled=True,fresh=True,events=[],det_count=n,counts={'NO-Hardhat':n}))
+        sources.workers={'front':feed(1),'rear':feed(2)}
+        summary=sources.status()
+        self.assertEqual(summary['det_count'],3)
+        self.assertEqual(summary['cameras']['front']['counts']['NO-Hardhat'],1)
+        self.assertEqual(summary['cameras']['rear']['counts']['NO-Hardhat'],2)
 
     def test_system_clock_changes_cannot_change_selection_or_extend_deadline(self):
         row=self.publish(self.stamp())

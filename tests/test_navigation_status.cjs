@@ -58,3 +58,13 @@ test('platform executor reports trajectory progress and measured stop instead of
  assert.equal(n.label,'执行中');assert.equal(n.title,'平台自主寻路');assert.match(n.detail,/2.3 米.*1 次/);assert.match(n.detail,/侧移/);
  const s=p({engine:'platform',status:'cancelling'});assert.match(s.detail,/实际停稳/);assert.doesNotMatch(s.detail,/对应回包/);
 });
+
+test('paused and failed trips cannot inherit a previous dispatch or progress message',()=>{
+ const old={execution_state:'awaiting_progress',message:'目标已下发，等待实际进展'};
+ const paused=p({...old,status:'paused'});
+ assert.equal(paused.label,'已暂停');
+ assert.match(paused.detail,/继续当前路线/);
+ assert.doesNotMatch(paused.detail,/目标已下发/);
+ assert.equal(p({...old,status:'failed',error:'地图不可用'}).detail,'地图不可用');
+ assert.equal(p({...old,status:'cancelled'}).title,'任务已取消');
+});

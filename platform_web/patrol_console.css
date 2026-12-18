@@ -1,84 +1,159 @@
-/* Camera and map share a single observation deck above the route controls.
-   观察区主题变量只在 .patrol-deck 作用域内生效，不污染全局 --brand 语义。 */
+/* The camera and the directional controls stay together at every width.
+   Map selection and trip execution form the next row. */
+body[data-current-page="motion"] main { padding-top:12px; }
+#drive-shortcuts { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-left:auto; }
+#drive-shortcuts .btn { font-size:var(--fs-xs); height:30px; padding:0 10px; }
+#drive-shortcuts .danger { margin-left:6px; }
 .patrol-deck {
-  --deck: var(--navy-2);
-  --deck-line: var(--navy-line);
-  --deck-text: #ebf0f1;
-  --deck-highlight: #f0bd67;
+ --deck:var(--navy-2);
+ --deck-line:var(--navy-line);
+ --deck-text:#ebf0f1;
+ --deck-highlight:#f0bd67;
+ display:grid;
+ grid-template-columns:minmax(0,1.3fr) minmax(332px,1fr);
+ gap:12px;
+ align-items:start;
 }
-.patrol-deck {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
-  gap: 1px;
-  background: var(--deck-line);
-  border: 1px solid var(--deck-line);
-  border-radius: 12px;
-  overflow: hidden;
+.patrol-deck>* { min-width:0; }
+.patrol-observation {background:var(--deck);color:var(--deck-text);min-width:0}
+.drive-live-stack,.drive-map-card {
+ border:1px solid var(--deck-line);border-radius:var(--r);overflow:hidden;
+ background:var(--deck);color:var(--deck-text);
 }
-.patrol-deck.map-expanded { grid-template-columns: minmax(0, 1fr); }
-.patrol-map, .patrol-observation {
-  min-width: 0;
-  background: var(--deck);
-  display: grid;
-  grid-template-rows: auto 1fr auto;
+.patrol-deck .patrol-panel-head,.patrol-view-bar,.patrol-map-tools,.patrol-view-actions,.patrol-feed-status {
+ display:flex;align-items:center;flex-wrap:wrap;gap:6px;
 }
-.patrol-observation[hidden] { display: none; }
-.patrol-panel-head, .patrol-view-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 12px;
-  color: var(--deck-text);
+.patrol-panel-head,.patrol-view-bar {justify-content:space-between;padding:7px 12px;min-height:42px;}
+.patrol-panel-head {border-bottom:1px solid var(--deck-line)}
+.patrol-panel-head h2 {display:flex;align-items:center;gap:7px;margin:0;font-size:var(--fs-md);font-weight:600;white-space:nowrap}
+.patrol-panel-head h2 .icon {width:17px;color:var(--deck-highlight)}
+.patrol-feed-status {font-size:var(--fs-xs);color:#d0e2e5}
+.patrol-feed-status .drive-network-signal {border:0;background:none;color:#c2d4d8;padding:0}
+.patrol-feed-status .drive-network-bars i {background:#456069}
+.patrol-feed-status .drive-network-bars i[hidden] {display:none}
+.patrol-view-bar {border-top:1px solid var(--deck-line);justify-content:flex-start}
+.patrol-view-actions {margin-left:auto}
+.patrol-view-bar button,.patrol-map-tools button,#drive-result-choices button {
+ display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:32px;
+ border:1px solid #36545e;border-radius:6px;padding:5px 10px;background:#213c47;color:var(--deck-text);font-size:var(--fs-xs);white-space:nowrap;
 }
-.patrol-panel-head {
-  justify-content: space-between;
-  flex-wrap: wrap;
-  min-height: 38px;
-  border-bottom: 1px solid var(--deck-line);
+.patrol-view-bar button:hover:not(:disabled),.patrol-map-tools button:hover,#drive-result-choices button:hover {background:#36545e}
+.patrol-view-bar button[aria-pressed="true"] {color:#241c0e;background:var(--deck-highlight);border-color:var(--deck-highlight)}
+.patrol-view-actions button.on,.patrol-view-actions button[aria-expanded="true"],#drive-result-choices button[aria-pressed="true"] {background:#125849;color:#dbfff4;border-color:#43ab92}
+.patrol-view-actions .icon {width:15px;height:15px}
+.patrol-view-actions [data-ui="drive-camera-retry"] {padding:5px 8px}
+.patrol-view-actions [data-ui="drive-camera-retry"]:disabled {display:none}
+.drive-live-stack button:focus-visible,.patrol-map button:focus-visible {outline:2px solid var(--deck-highlight);outline-offset:-2px}
+#patrol-viewport {min-width:0;display:grid;position:relative;background:#0c1d24}
+#patrol-viewport .camera-feed {height:clamp(176px,28vh,358px);width:100%;aspect-ratio:auto;border-radius:0;min-width:0}
+#patrol-viewport[data-view="both"] {grid-template-columns:repeat(2,minmax(0,1fr));gap:1px}
+#patrol-viewport[data-view="both"] .camera-hud {left:6px;right:6px;gap:4px;align-items:flex-start;flex-wrap:wrap}
+#patrol-viewport[data-view="both"] .camera-placeholder {padding:28px 8px 8px;font-size:var(--fs-xs)}
+#drive-vision-panel,#drive-vision-summary {border-top:1px solid var(--deck-line);background:#10252e;padding:4px 12px;font-size:var(--fs-xs)}
+#drive-vision-summary {color:#c1eddf;padding-block:9px;overflow-wrap:anywhere}
+.drive-detector {display:flex;align-items:center;gap:6px;padding:8px 0;flex-wrap:wrap}
+.drive-detector+.drive-detector {border-top:1px solid var(--deck-line)}
+.drive-detector>div {display:flex;flex:1 1 130px;align-items:baseline;flex-wrap:wrap;gap:3px 10px;min-width:0}
+.drive-detector strong {font-size:var(--fs-sm);color:#f4fafa}
+.drive-detector span {color:#bad0d5;overflow-wrap:anywhere}
+.drive-detector .btn,.drive-detector select {background:#1d414b;color:#ecfaf8;border:1px solid #42717a;border-radius:6px;min-height:31px;width:auto;padding:4px 9px;font-size:var(--fs-xs)}
+.drive-detector .btn:hover:not(:disabled){background:#305863;color:white}
+.drive-detector [data-ui$="-start"] {background:#186554;border-color:#40a78f}
+#drive-vision-note {color:#b1c6cc;line-height:1.55;margin:0 0 6px}
+#drive-result-choices {display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 0 8px}
+#drive-result-choices>span {color:#bad0d5;margin-right:3px}
+#drive-result-choices button {padding-inline:7px;min-height:29px}
+#drive-marked {margin:10px 0 0;background:var(--deck);padding:9px 12px 12px;border-radius:var(--r);font-size:var(--fs-xs)}
+.drive-control-stack {min-width:0}
+#drive-marked figcaption {display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-bottom:6px;color:#dbf2ef}
+#drive-marked img {display:block;width:100%;height:clamp(140px,24vh,300px);object-fit:contain;background:#081c25;border-radius:var(--r-sm)}
+
+/* Motion controls */
+.patrol-drive {overflow:hidden;display:flex;flex-direction:column;min-height:calc(clamp(176px,28vh,358px) + 91px)}
+.patrol-drive .patrol-panel-head {border-color:var(--line);background:var(--surface)}
+.patrol-drive .patrol-panel-head h2 .icon {color:var(--brand)}
+.patrol-readiness {font-size:var(--fs-xs);color:var(--ink-2);margin-left:auto;overflow-wrap:anywhere}
+.patrol-drive-body {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:clamp(10px,1.5vw,26px);padding:12px 16px;flex:1}
+.patrol-drive .dpad {grid-template-columns:repeat(3,42px);grid-auto-rows:36px;gap:4px;justify-content:center}
+.patrol-drive .dpad button {border-radius:7px;font-size:17px;touch-action:none}
+.patrol-drive .dpad .center {font-size:var(--fs-sm)}
+.patrol-drive-options {min-width:0}
+.patrol-drive-options small {color:var(--ink-2);font-size:var(--fs-xs)}
+.patrol-drive-buttons {display:flex;gap:6px}
+.patrol-drive-buttons .btn {height:32px;flex:1;max-width:92px}
+.patrol-speed {display:flex;justify-content:space-between;margin-top:10px;font-size:var(--fs-sm)}
+.patrol-speed output {font-variant-numeric:tabular-nums}
+.drive-selection {margin:0 14px;border-top:1px solid var(--line)}
+.drive-selection summary,#patrol-saved summary,.patrol-fields .route-advanced>summary,#trip-results summary {
+ display:flex;align-items:center;gap:8px;min-height:42px;cursor:pointer;list-style:none;font-size:var(--fs-sm);font-weight:600;color:var(--ink-2);
 }
-.patrol-panel-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; white-space: nowrap; }
-.patrol-panel-head h2 .icon { width: 17px; color: var(--deck-highlight); }
-.patrol-panel-head span { color: #c4d2d8; font-size: 12px; }
-.patrol-deck button:focus-visible { outline: 2px solid var(--deck-highlight); outline-offset: -2px; }
-.patrol-panel-head button, .patrol-view-bar button {
-  border: 1px solid var(--deck-line);
-  border-radius: 5px;
-  padding: 5px 12px;
-  background: #23333e;
-  color: var(--deck-text);
-  font-size: 12px;
+.patrol-console summary::-webkit-details-marker {display:none}
+.drive-selection summary::after,#patrol-saved summary::after,.patrol-fields .route-advanced>summary::after,#trip-results summary::after {
+ content:"";width:7px;height:7px;flex:none;margin:0 4px 3px auto;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg)
 }
-.patrol-view-bar button[aria-pressed="true"] { color: #231b0a; background: var(--deck-highlight); border-color: var(--deck-highlight); }
-#patrol-viewport { min-width: 0; position: relative; }
-#patrol-viewport .camera-feed, .patrol-map .map-canvas {
-  height: clamp(180px, 29vh, 375px);
-  width: 100%;
-  aspect-ratio: auto;
-  border-radius: 0;
-}
-.patrol-map .navigation-map-stage { grid-row: 2 / 4; grid-template-rows: 1fr auto; }
-.patrol-map .map-status { min-height: 45px; margin: 0; border: 0; border-radius: 0; background: var(--deck); color: #bfced4; }
-.patrol-map .map-status b { color: var(--deck-text); }
-.patrol-map .empty { color: var(--deck-text); align-self: center; }
-.patrol-map .empty span { color: #bfced4; }
-.patrol-map .map-canvas { min-height: 284px; }
-.patrol-map .map-tools { max-width: 100%; }
-.patrol-map .map-tools [data-ui="map-waypoint"] { display:none; }
-.patrol-map-tools button { white-space:nowrap; padding-inline:8px; }
-.patrol-map-tools,.patrol-view-actions,.patrol-feed-status { flex-wrap:wrap; }
-.route-brief { padding: 10px 14px 0; font-size:var(--fs-sm); overflow-wrap:anywhere; }
-.route-brief p:empty { display:none; }
-.route-brief .help { margin-top:4px; }
-.patrol-deck.map-expanded .map-canvas { height: clamp(330px, 56vh, 700px); }
-.patrol-map-tools, .patrol-view-actions, .patrol-feed-status {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.patrol-feed-status, .patrol-view-actions { margin-left: auto; }
-.patrol-view-bar { flex-wrap: wrap; }
-.patrol-feed-status .drive-network-signal { color: #e0e8eb; background: #22323c; border-color: var(--deck-line); }
-#patrol-viewport[data-view="both"] { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.patrol-console details[open]>summary::after {transform:rotate(225deg);margin-bottom:-2px}
+#drive-mode-state {margin-left:auto;font-weight:400;color:var(--muted);font-size:var(--fs-xs);text-align:right}
+.drive-selection summary::after {margin-left:4px}
+.drive-selection fieldset {min-width:0;margin:0 0 10px;padding:0;border:0}
+.drive-selection legend {padding:0 0 4px;font-size:var(--fs-xs);font-weight:600;color:var(--ink)}
+.drive-selection legend small {margin-left:5px;color:var(--muted);font-weight:400;font-size:var(--fs-xs)}
+.drive-choices {display:flex;flex-wrap:wrap;gap:5px}
+.drive-choices .btn {padding:0 8px;min-height:31px}
+.drive-choices .btn.active {color:var(--brand-dark);background:var(--brand-soft);border-color:#8cc9b8}
+
+/* Planning and execution */
+.drive-map,.drive-plan {display:grid;gap:10px;min-width:0;container-type:inline-size}
+.drive-map-card {color:var(--ink)}
+.patrol-map {display:grid;grid-template-rows:auto 1fr;min-width:0;color:var(--deck-text)}
+.patrol-map .map-canvas {min-height:260px;height:clamp(260px,35vh,480px);width:100%;border-radius:0}
+.patrol-map .map-tools {max-width:100%}
+.patrol-map .map-tools [data-ui="map-waypoint"] {display:none}
+.patrol-map .map-status {min-height:38px;margin:0;border:0;border-radius:0;background:var(--deck);color:#bfced4}
+.patrol-map .map-status b,.patrol-map .empty {color:var(--deck-text)}
+.patrol-map .empty span {color:#bfced4}
+.patrol-deck.map-expanded .drive-map {grid-column:1/-1}
+.patrol-deck.map-expanded .drive-plan {grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+.patrol-deck.map-expanded .map-canvas {height:clamp(330px,56vh,700px)}
+#patrol-saved summary {padding:2px 14px}
+#patrol-saved summary .icon {width:16px;color:var(--brand)}
+#patrol-saved .saved-rows {border-top:1px solid var(--line)}
+#patrol-saved .saved-rows .route-row>div:first-child {flex-basis:175px}
+.patrol-console .card-header {padding:6px 14px;min-height:42px;flex-wrap:wrap;gap:6px}
+.patrol-execution .card-header {justify-content:flex-start}
+.patrol-execution [data-ui="goto-tasks"] {margin-left:auto;padding:0 4px;height:26px}
+.patrol-execution .trip-content {display:grid;gap:9px;padding:12px 14px;overflow-wrap:anywhere}
+.patrol-execution .trip-content>* {min-width:0}
+.route-brief {font-size:var(--fs-sm)}
+.route-brief p:empty {display:none}
+.route-brief .help {margin-top:4px}
+#trip-policy {margin:5px 0 0;font-size:var(--fs-xs)}
+#route-risk {display:inline-block;list-style:none;color:#91540a;cursor:pointer}
+#route-risk::after {content:"详情";margin-left:10px;color:var(--brand-dark);text-decoration:underline}
+#trip-policy[open] #route-risk::after {content:"收起"}
+.patrol-execution .route-action-bar {position:static;gap:7px;padding:0;border:0;box-shadow:none;background:transparent;backdrop-filter:none}
+.patrol-execution .route-action-bar .primary {margin-left:auto}
+.patrol-plan-status,#navigation-preparation-status {font-size:var(--fs-xs);color:var(--ink-2);margin:0;line-height:1.6}
+#nav-feedback .kv {padding-block:4px}
+#nav-feedback .nav-progress-warning {margin-bottom:6px}
+#patrol-route[data-phase="stopping"] {border-color:#dbb372}
+#trip-results {border-top:1px solid var(--line)}
+.route-readiness {display:flex;align-items:center;flex-wrap:wrap;gap:6px;justify-content:space-between;color:var(--ink-2);font-size:var(--fs-sm)}
+.route-readiness.needs-action {color:#805011}
+.route-readiness .btn {color:var(--brand-dark);border-color:#c2dad4}
+.patrol-editor .patrol-fields {padding:0 14px}
+.patrol-fields .route-advanced {padding:0;margin:0;border-top:1px solid var(--line)}
+.patrol-fields .route-advanced>summary::before {display:none}
+.patrol-fields .route-advanced[open]>summary {margin:0}
+.patrol-fields .route-advanced[open] {padding-bottom:12px}
+#patrol-waypoints[hidden]+.route-advanced {border-top:0}
+#patrol-waypoints ol {list-style:none;padding:0;margin:0}
+#patrol-waypoints li:first-child {border-top:none}
+.patrol-fields #collection-config {margin-top:0;border-top:0}
+.patrol-fields .collector-options {margin-top:10px}
+.patrol-fields .collector-row {padding:9px 10px}
+.patrol-fields .collector-row:has(.collector-options[hidden]) {background:var(--surface)}
+.patrol-console summary:focus-visible {outline:2px solid var(--brand);outline-offset:-2px}
+
 .patrol-map-pick { display: flex; flex-wrap: wrap; gap: 8px 18px; grid-column: 1 / -1; background: var(--surface); padding: 7px 12px; }
 .patrol-map-pick .field { display: flex; flex-direction: row; align-items: center; gap: 10px; margin: 0; }
 .patrol-map-pick .field { flex: 1 1 250px; min-width: 0; }
@@ -91,11 +166,6 @@
 .patrol-fields .map-flow { margin: 10px 0 0; box-shadow: none; }
 .patrol-fields .help:empty { display: none; }
 .route-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,190px),1fr)); gap: 10px; }
-/* 路线设置内的三个分区：行进顺序、沿途采集、高级设置 */
-#patrol-waypoints, #patrol-collection { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
-#patrol-waypoints header, #patrol-collection header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px; }
-#patrol-waypoints h3, #patrol-collection h3 { font-size: var(--fs-lg); font-weight: 600; color: var(--ink); }
-#patrol-collection #point-count,.route-stop-label small { color: var(--muted); font-size: var(--fs-xs); }
 #patrol-waypoints ol { list-style: none; padding: 0; margin: 0; }
 .route-stop { border-top: 1px solid var(--line); padding: 10px 0; }
 .route-stop[draggable="true"] { cursor: grab; }
@@ -112,94 +182,10 @@
 .route-stop .iot-picker { min-width: 0; }
 .route-stop .iot-picker .btn { justify-self: start; }
 .patrol-console [data-console-section],.route-stop button { cursor: pointer; }
-.patrol-console :is(#patrol-editor,#patrol-collection,#patrol-waypoints) { scroll-margin-top: 128px; }
-.patrol-operations {
-  display: grid;
-  grid-template-columns: minmax(0,.92fr) minmax(0,1.08fr);
-  gap: 10px;
-  align-items: start;
-  margin-top: 10px;
-}
-.patrol-operations > .card { border-color: var(--line); overflow: hidden; }
-.patrol-operations .patrol-panel-head { background: var(--surface-2); }
-.patrol-operations .patrol-panel-head .pill { color: var(--ink-2); background: var(--surface); border-color: var(--line); }
-.patrol-drive-body { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 16px; padding: 9px 13px 5px; }
-.patrol-drive .dpad { grid-template-columns: repeat(3,36px); grid-auto-rows: 30px; gap: 3px; }
-.patrol-drive .dpad button { border-radius: 5px; font-size: 15px; }
-.patrol-drive .dpad .center { font-size: 12px; }
-.patrol-drive-options { max-width: 320px; min-width: 0; }
-.patrol-drive-options small, .patrol-readiness { color: var(--ink-2); font-size: var(--fs-xs); }
-.patrol-drive-buttons { display: flex; gap: 6px; }
-.patrol-drive-buttons .btn { height: 27px; }
-.patrol-speed { display: flex; justify-content: space-between; margin-top: 6px; font-size: var(--fs-xs); }
-.patrol-speed output { font-variant-numeric: tabular-nums; }
-.patrol-readiness { margin: 0; padding: 3px 13px 8px; }
-.drive-selection { margin: 2px 13px 10px; padding-top: 8px; border-top: 1px solid var(--line); }
-.drive-selection fieldset { min-width: 0; margin: 0 0 7px; padding: 0; border: 0; }
-.drive-selection legend { padding: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--ink); }
-.drive-selection legend small { margin-left: 5px; color: var(--muted); font-weight: 400; }
-.drive-choices { display: flex; flex-wrap: wrap; gap: 4px; }
-.drive-choices .btn { padding: 0 8px; min-height: 30px; }
-.drive-choices .btn.active { color: var(--brand-dark); background: var(--brand-soft); border-color: #8cc9b8; }
-.patrol-execution .route-action-bar { position: static; padding: 12px 14px 4px; border: 0; box-shadow: none; background: transparent; }
-.patrol-plan-status { padding: 6px 14px 0; font-size: 12px; }
-.patrol-execution #nav-feedback { padding: 8px 14px 14px; }
-#patrol-station-results:not(:empty) { margin: 0 14px 14px; }
 .patrol-equipment { margin-top: 12px; }
 .patrol-equipment .learning-panel { margin-top: 10px; padding: 9px 14px; cursor: pointer; }
 .learning-switch input:focus-visible + span { outline: 2px solid var(--brand); outline-offset: 3px; }
 .patrol-device-settings { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,280px),1fr)); gap: 12px; align-items: start; margin: 0; }
-.patrol-jumps { display: none; }
-body[data-current-page="motion"] main { padding-top: 12px; }
-body[data-current-page="motion"] .page-heading { align-items: center; margin-bottom: 10px; }
-body[data-current-page="motion"] .page-heading h1 { margin: 0; font-size: 22px; }
-body[data-current-page="motion"] .page-heading :is(.eyebrow,p) { display: none; }
-@media (max-width: 1320px) {
-  .patrol-panel-head { padding-inline:8px; }
-}
-@media (max-width: 940px) {
-  .patrol-feed-status { flex-wrap: wrap; justify-content: end; }
-  .patrol-drive-body { gap: 8px; }
-    .route-stop-main { grid-template-columns: 28px minmax(0,1fr); }
-  .route-stop-actions { grid-column: 1/-1; justify-self: start; flex-wrap:wrap; }
-  .route-stop-detail { margin-left: 0; }
-}
-@media (max-width: 620px) {
-  .patrol-drive-body { grid-template-columns:minmax(0,1fr); }
-  .patrol-drive .dpad { justify-content:center; }
-  .patrol-drive-buttons { flex-wrap:wrap; }
-  .patrol-drive-buttons .btn { flex:1; }
-  .drive-steps button { flex-direction:column; padding:6px 4px; text-align:center; height:100%; }
-  .route-constraint,.readiness-list li { flex-wrap:wrap; }
-  .readiness-list li span { flex:1 1 110px; }
-  .patrol-deck .patrol-map .map-canvas { min-height:260px; }
-  .patrol-map .map-tools { justify-content:center; }
-  .patrol-drive-options { width:100%;justify-self:center; }
-  .patrol-console .patrol-fields { padding-inline:10px; }
-  .patrol-deck, .patrol-operations { grid-template-columns: minmax(0,1fr); }
-
-  #patrol-viewport .camera-feed { height: clamp(166px, 42vw, 250px); }
-  .patrol-map .map-canvas { height: 225px; }
-  .patrol-view-bar { padding: 6px 8px; }
-  .patrol-panel-head { padding: 6px 10px; }
-  .patrol-drive .dpad { grid-template-columns: repeat(3,38px); grid-auto-rows: 36px; }
-  .patrol-console [id^="patrol-"] { scroll-margin-top: 120px; }
-  body[data-current-page="motion"] .page-heading { align-items: start; }
-      }
-
-
-#collection-plan h3 { font-size: 20px; margin: 0 0 6px; }
-#collection-scene-note { color: var(--ink-2); font-size: 13px; margin-bottom: 12px; }
-#collection-kit { display: flex; flex-wrap: wrap; gap: 6px; }
-#collection-kit > div { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-2); min-width: 0; }
-#collection-kit .icon { color: var(--brand); flex-shrink: 0; }
-#collection-kit strong, #collection-kit small { display: block; overflow-wrap: anywhere; }
-#collection-kit small { font-size: var(--fs-xs); color: var(--muted); }
-.scene-triggers { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; font-size: 12px; color: var(--ink-2); }
-#collection-config { margin-top: 10px; border-top: 1px solid var(--line); }
-#collection-config summary { padding: 10px 0; cursor: pointer; font-size: 14px; font-weight: 600; }
-#collection-config .collector-row { padding: 8px 10px; }
-
 /* 路线约束与断联前置条件：把隐藏的联动规则变成可见的说明与显式动作 */
 .route-constraint {
   display: flex;
@@ -237,67 +223,6 @@ body[data-current-page="motion"] .page-heading :is(.eyebrow,p) { display: none; 
 .nav-progress-title { margin: 8px 0 2px; font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2); }
 .nav-progress-title.red { color: var(--red); }
 
-/* 采集场景即配置单位：选中场景后直接呈现该场景的全部配置项 */
-.collector-list { display: grid; gap: 10px; margin-top: 12px; }
-.collector-list[hidden] { display: none; }
-.collector-row { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); }
-.collector-row[hidden] { display: none; }
-.collector-row-title { font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2); margin-bottom: 10px; }
-.collector-options { grid-template-columns: repeat(auto-fit, minmax(min(100%,170px), 1fr)); gap: 10px 12px; }
-
-/* 驾驶页三阶段：左观察区常驻，右操作区按阶段滚动 */
-.drive-steps { display: flex; gap: 6px; margin: 0 0 10px; padding: 0; list-style: none; }
-.drive-steps li { flex: 1; min-width: 0; }
-.drive-steps button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: var(--ink-2); font-size: var(--fs-sm); text-align: left; transition: background .14s, border-color .14s; }
-.drive-steps button:hover { background: var(--brand-tint); border-color: var(--line-strong); }
-.drive-steps button span { display: grid; place-items: center; width: 20px; height: 20px; flex: none; border-radius: 50%; background: var(--surface-3); color: var(--ink-2); font-size: var(--fs-xs); font-weight: 600; }
-.drive-steps button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
-.drive-columns { display: grid; grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr); gap: 12px; align-items: start; }
-.drive-observe { position: sticky; top: calc(var(--topbar-h) + 58px); display: grid; gap: 10px; min-width:0; container-type:inline-size; }
-@container (max-width: 600px) {
-  .patrol-deck { grid-template-columns:minmax(0,1fr); }
-}
-.drive-operate { display: grid; gap: 10px; min-width: 0; }
-.drive-operate .patrol-drive { margin: 0; }
-/* 执行态：观察区保持常驻，配置区让位给执行反馈 */
-.patrol-console.is-executing .drive-observe { top: calc(var(--topbar-h) + 58px); }
-@media (max-width: 1120px) {
-  .drive-columns { grid-template-columns: minmax(0,1fr); }
-  .drive-observe { position: static; }
-}
-
-/* 操作区面板头部用浅色：只有实时观察区（相机与地图）保持深色 */
-.drive-operate .patrol-panel-head {
-  background: var(--surface-2);
-  border-bottom-color: var(--line);
-  color: var(--ink);
-}
-.drive-operate .patrol-panel-head h2 { color: var(--ink); font-weight: 600; }
-.drive-operate .patrol-panel-head h2 .icon { color: var(--brand); }
-.drive-operate .patrol-panel-head span { color: var(--muted); }
-.drive-operate .patrol-panel-head button {
-  border-color: var(--line);
-  background: var(--surface);
-  color: var(--ink-2);
-}
-.drive-operate .patrol-panel-head button:hover { background: var(--brand-tint); border-color: var(--line-strong); }
-.drive-operate .patrol-drive { border-color: var(--line); }
-/* 阶段条等宽 */
-.drive-steps li { flex: 1 1 0; }
-
-/* 出发前就绪检查：把隐藏的前置条件变成可见清单与可点击动作 */
-.route-readiness { margin: 10px 0 2px; padding: 12px 14px; border: 1px solid #f0d9b1; border-radius: var(--r-sm); background: var(--amber-soft); }
-.route-readiness[hidden] { display: none; }
-.readiness-title { font-size: var(--fs-sm); font-weight: 600; color: #7a4c0c; margin-bottom: 8px; }
-.readiness-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.readiness-list li { display: flex; align-items: center; gap: 10px; font-size: var(--fs-xs); color: #8a5a1a; }
-.readiness-list li span { flex: 1; min-width: 0; }
-.readiness-list li::before { content: "○"; flex: none; color: #ba7517; }
-.readiness-list li.met { color: var(--ink-2); }
-.readiness-list li.met::before { content: "✓"; color: var(--brand); font-weight: 700; }
-.readiness-list li em { font-style: normal; color: #a8763a; }
-
-
 /* 沿途采集：每个采集项一个开关，勾选后展开其配置 */
 .collector-list { display: grid; gap: 8px; }
 .collector-row { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-2); }
@@ -307,3 +232,101 @@ body[data-current-page="motion"] .page-heading :is(.eyebrow,p) { display: none; 
 .collector-options { margin-top: 10px; grid-template-columns: repeat(auto-fit, minmax(min(100%,170px), 1fr)); gap: 10px 12px; }
 .collector-options[hidden] { display: none; }
 .scene-triggers { margin-top: 10px; }
+
+@container (max-width:460px) {
+ .route-stop-main {grid-template-columns:24px minmax(0,1fr);gap:6px 10px}
+ .route-stop-actions {grid-column:1/-1;justify-self:start;flex-wrap:wrap}
+ .route-stop-detail {margin-left:0;padding:8px}
+ .route-constraint {flex-wrap:wrap}
+ .patrol-execution .route-action-bar .btn {padding-inline:8px}
+ .saved-rows .route-row>div:first-child {flex-basis:100%}
+}
+@media (max-width:980px) {
+ .patrol-deck {grid-template-columns:minmax(0,1.15fr) minmax(288px,1fr);gap:10px}
+ .patrol-drive-body {padding:10px;gap:10px}
+ .patrol-drive .dpad {grid-template-columns:repeat(3,36px);grid-auto-rows:34px;gap:3px}
+ .patrol-view-bar,.patrol-panel-head {padding:7px 9px;gap:4px}
+ .patrol-view-bar button,.patrol-map-tools button {padding-inline:7px}
+ .patrol-map .map-tools {justify-content:center}
+ #drive-shortcuts {gap:1px}
+ #drive-shortcuts .btn {padding-inline:7px}
+ .patrol-view-actions {gap:4px}
+ .patrol-view-actions .icon {width:14px;height:14px}
+ .patrol-view-actions [data-ui="drive-camera-retry"] {padding-inline:5px}
+ .patrol-view-actions [data-ui="drive-vision"] .icon {display:none}
+ #patrol-viewport[data-view="both"] .camera-hud span:last-child {display:none}
+ #drive-result-choices {gap:4px}
+ #drive-result-choices button {padding-inline:5px}
+ #drive-result-choices>span {margin:0}
+ .drive-detector {gap:4px}
+ .drive-detector .btn {padding-inline:7px}
+ #patrol-viewport .camera-hud {left:6px;right:6px;gap:4px;font-size:var(--fs-xs);letter-spacing:0;flex-wrap:wrap}
+}
+@media (max-width:720px) {
+ .patrol-deck,.patrol-deck.map-expanded .drive-plan {grid-template-columns:minmax(0,1fr)}
+ .drive-live-stack,.drive-control-stack {display:contents}
+ #patrol-live {order:1;border:1px solid var(--deck-line);border-radius:var(--r);overflow:hidden}
+ #patrol-remote {order:2}
+ #drive-vision-panel,#drive-vision-summary {order:3;color:var(--deck-text);border-radius:var(--r);padding:6px 10px}
+ #drive-marked {order:4;margin:0}
+ .drive-map {order:5}
+ .drive-plan {order:6}
+ .patrol-drive {min-height:0}
+ #patrol-viewport .camera-feed {height:clamp(154px,46vw,245px)}
+ .drive-selection summary {min-height:39px}
+ #drive-marked img {height:clamp(156px,31vh,300px)}
+ .patrol-view-bar button {min-height:34px}
+ #drive-vision-note {font-size:var(--fs-xs)}
+ .patrol-drive-body {padding:10px 12px}
+ .patrol-drive .dpad {grid-template-columns:repeat(3,39px);grid-auto-rows:37px}
+ .patrol-drive-options {max-width:320px}
+ .patrol-console .patrol-fields {padding-inline:10px}
+ .patrol-console .card-header {padding-inline:10px}
+ .patrol-execution .trip-content {padding:10px}
+ .shell .module-bar:has(#drive-shortcuts:not([hidden])) {flex-wrap:wrap;gap:3px;padding-block:4px}
+ #drive-shortcuts {width:100%;margin:0;gap:4px}
+ #drive-shortcuts .danger {margin-left:auto}
+ #drive-shortcuts .btn {padding-inline:9px}
+ body[data-current-page="motion"] .patrol-console :is([id^="patrol-"],[data-ui],input,summary) {scroll-margin-top:34px}
+}
+@media(max-width:410px){
+ .patrol-drive-body {gap:8px;padding:10px}
+ .patrol-drive .dpad {grid-template-columns:repeat(3,35px);grid-auto-rows:35px}
+ .patrol-drive-buttons {flex-wrap:wrap}
+ .patrol-drive-buttons .btn {padding-inline:5px;min-width:42px}
+ .patrol-drive-options small {display:none}
+ .patrol-drive .patrol-panel-head {gap:2px 6px}
+ .drive-detector>div {flex:1 1 90px;gap:4px}
+ .drive-detector .btn {padding-inline:6px}
+ .drive-detector select {padding-inline:5px}
+ .drive-detector #drive-count-state {flex-basis:100%}
+ .drive-detector span {line-height:1.45}
+ #drive-vision-panel {padding-inline:8px}
+ #drive-result-choices button {padding-inline:4px}
+ #patrol-viewport[data-view="both"] .camera-placeholder strong {overflow-wrap:anywhere;font-size:var(--fs-xs)}
+ #patrol-viewport[data-view="both"] .camera-placeholder .icon {display:none}
+ .patrol-view-bar button,.patrol-map-tools button {padding-inline:5px}
+ .patrol-deck .patrol-feed-status {max-width:100%}
+ .patrol-map .map-status {padding-inline:7px}
+ .patrol-map .map-canvas {min-height:240px}
+ #drive-shortcuts .btn {padding-inline:7px}
+}
+
+@media (max-width:360px){
+ .patrol-view-actions [data-ui="drive-camera-retry"] {min-width:24px;padding-inline:4px}
+ .patrol-view-bar {padding:6px;gap:3px}
+ .patrol-view-bar button {padding-inline:4px}
+ .patrol-feed-status .drive-network-signal {font-size:var(--fs-xs)}
+ .patrol-drive .dpad {grid-template-columns:repeat(3,34px)}
+ .drive-detector .btn {padding-inline:5px}
+ .drive-detector div:has(#drive-count-state) {flex-basis:100%}
+}
+
+#drive-ppe-state { white-space:pre-line; }
+.drive-selection summary { white-space:nowrap; }
+#drive-mode-state { white-space:normal;overflow-wrap:anywhere; }
+.patrol-drive .drive-selection summary { gap:6px; }
+@media (max-width:410px) {
+ .drive-selection { margin-inline:10px; }
+ .drive-selection summary { font-size:var(--fs-xs); }
+}
