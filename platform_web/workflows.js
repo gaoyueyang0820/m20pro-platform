@@ -599,9 +599,9 @@ function routeEditorPage(){
       </div>
      </section>
      ${routeInspector()}
+     ${mapLearningSwitch()}
     </div>
    </div>
-   ${mapLearningSwitch()}
   </div>`;
 }
 function refreshNavActions(){

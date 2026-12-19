@@ -76,12 +76,42 @@ module.exports=async function checkDriveConsole(browser,port){
   await p.locator('#route-navigation-engine').selectOption('gos');
   await p.locator('#route-arrival').selectOption('pause');
   await p.locator('#patrol-collection>summary').click();
+  // In a short two-column window a long editor must leave both the map
+  // tools and the route name reachable, even at the bottom of the page.
+  await p.setViewportSize({width:1149,height:613});
+  const mapPanel=p.locator('.drive-map'),planPanel=p.locator('.drive-plan');
+  const sizes=await p.evaluate(()=>{
+   const rect=s=>document.querySelector(s).getBoundingClientRect();
+   return {widths:['.drive-map','.drive-plan'].map(s=>rect(s).width),
+    switches:[...document.querySelectorAll('#collection-config .collector-switch')].map(s=>s.getBoundingClientRect().top)};
+  });
+  assert.ok(Math.abs(sizes.widths[0]-sizes.widths[1])<=1);
+  assert.equal(sizes.switches.length,2);
+  assert.ok(Math.abs(sizes.switches[0]-sizes.switches[1])<=1);
   await p.locator('[data-collector="people_count"] [data-collector-enable]').check();
   const payload=()=>p.evaluate(()=>routePayload());
   const draft=await payload();
   assert.equal(draft.points.length,2);
   assert.equal(draft.points[1].yaw,-179*Math.PI/180);
   assert.equal(draft.options.collectors.length,1);
+  await p.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+  const pinned=await mapPanel.boundingBox(),plan=await planPanel.boundingBox();
+  const header=await p.locator('.module-bar').boundingBox(),footer=await p.locator('.statusbar').boundingBox();
+  assert.ok(pinned.y>=header.y+header.height&&pinned.y+pinned.height<=footer.y);
+  assert.ok(Math.abs(pinned.y+pinned.height-plan.y-plan.height)<=1);
+  assert.ok(await p.locator('#nav-map').evaluate(el=>{
+   const r=el.getBoundingClientRect();
+   return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  await ui('patrol-expand-map').click();
+  assert.ok((await mapPanel.boundingBox()).width>pinned.width*1.8);
+  await ui('patrol-expand-map').click();
+  await p.setViewportSize({width:390,height:844});
+  const narrow=await mapPanel.boundingBox();
+  assert.ok((await planPanel.boundingBox()).y>=narrow.y+narrow.height);
+  assert.equal(await mapPanel.evaluate(el=>getComputedStyle(el).position),'static');
+  await p.setViewportSize({width:1440,height:900});
+  assert.deepEqual(await payload(),draft);
   await visit('tasks');await visit('maps');await visit('settings');await visit('motion');
   assert.deepEqual(await payload(),draft);
   await Promise.all([p.waitForResponse(r=>new URL(r.url()).pathname==='/api/nav/start'),ui('start-nav').click()]);

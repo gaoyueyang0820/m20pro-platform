@@ -1,6 +1,6 @@
 /* The camera and the directional controls stay together at every width.
    Map selection and trip execution form the next row. */
-body[data-current-page="motion"] main { padding-top:12px; }
+body[data-current-page="motion"] main { padding-top:12px; padding-bottom:42px; }
 #drive-shortcuts { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-left:auto; }
 #drive-shortcuts .btn { font-size:var(--fs-xs); height:30px; padding:0 10px; }
 #drive-shortcuts .danger { margin-left:6px; }
@@ -10,7 +10,7 @@ body[data-current-page="motion"] main { padding-top:12px; }
  --deck-text:#ebf0f1;
  --deck-highlight:#f0bd67;
  display:grid;
- grid-template-columns:minmax(0,1.3fr) minmax(332px,1fr);
+ grid-template-columns:repeat(2,minmax(0,1fr));
  gap:12px;
  align-items:start;
 }
@@ -103,6 +103,7 @@ body[data-current-page="motion"] main { padding-top:12px; }
 
 /* Planning and execution */
 .drive-map,.drive-plan {display:grid;gap:10px;min-width:0;container-type:inline-size}
+.drive-plan>.learning-panel {margin:0;padding:12px 14px}
 .drive-map-card {color:var(--ink)}
 .patrol-map {display:grid;grid-template-rows:auto 1fr;min-width:0;color:var(--deck-text)}
 .patrol-map .map-canvas {min-height:260px;height:clamp(260px,35vh,480px);width:100%;border-radius:0}
@@ -114,6 +115,36 @@ body[data-current-page="motion"] main { padding-top:12px; }
 .patrol-deck.map-expanded .drive-map {grid-column:1/-1}
 .patrol-deck.map-expanded .drive-plan {grid-column:1/-1;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
 .patrol-deck.map-expanded .map-canvas {height:clamp(330px,56vh,700px)}
+/* Expanded maps use a separate row above the trip and route settings. */
+@media (min-width:721px) {
+ .patrol-deck.map-expanded .drive-plan {grid-template-rows:auto 1fr}
+ .patrol-deck.map-expanded .patrol-editor {grid-column:2;grid-row:1/3}
+}
+/* Leave the sticky header and footer clear. The map can grow alongside a
+   long editor without introducing another scroll area or trapping saved routes. */
+@media (min-width:721px) and (min-height:550px), (min-width:1060px) and (min-height:470px) {
+ .patrol-deck:not(.map-expanded) .drive-map:not(:has(#patrol-saved[open])) {
+  --map-inset:calc(var(--topbar-h) + 60px);
+  position:sticky;
+  top:var(--map-inset);
+  align-self:stretch;
+  display:flex;
+  flex-direction:column;
+  min-height:min-content;
+  max-height:calc(100dvh - var(--map-inset) - 42px);
+ }
+ .patrol-deck:not(.map-expanded) :is(.drive-map-card,.patrol-map,.navigation-map-stage) {
+  display:flex;
+  flex-direction:column;
+  flex:1 0 auto;
+ }
+ .patrol-deck:not(.map-expanded) .map-canvas {
+  flex:1 0 auto;
+  min-height:168px;
+  height:clamp(168px,31dvh,370px);
+ }
+ .patrol-map .map-status,.patrol-map-pick,#patrol-saved {flex:none}
+}
 #patrol-saved summary {padding:2px 14px}
 #patrol-saved summary .icon {width:16px;color:var(--brand)}
 #patrol-saved .saved-rows {border-top:1px solid var(--line)}
@@ -156,7 +187,7 @@ body[data-current-page="motion"] main { padding-top:12px; }
 
 .patrol-map-pick { display: flex; flex-wrap: wrap; gap: 8px 18px; grid-column: 1 / -1; background: var(--surface); padding: 7px 12px; }
 .patrol-map-pick .field { display: flex; flex-direction: row; align-items: center; gap: 10px; margin: 0; }
-.patrol-map-pick .field { flex: 1 1 250px; min-width: 0; }
+.patrol-map-pick .field { flex: 1 1 212px; min-width: 0; }
 .patrol-map-pick label { flex: none; }
 .patrol-map-pick :is(input,select) { min-width: 0; flex: 1; }
 .patrol-route-settings { display: grid; gap: 12px; margin-top: 12px; }
@@ -233,7 +264,10 @@ body[data-current-page="motion"] main { padding-top:12px; }
 .collector-options[hidden] { display: none; }
 .scene-triggers { margin-top: 10px; }
 
-@container (max-width:460px) {
+@container (min-width:411px) {
+ #collection-config:not(:has([data-collector-enable]:checked)) {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width:410px) {
  .route-stop-main {grid-template-columns:24px minmax(0,1fr);gap:6px 10px}
  .route-stop-actions {grid-column:1/-1;justify-self:start;flex-wrap:wrap}
  .route-stop-detail {margin-left:0;padding:8px}
@@ -242,7 +276,7 @@ body[data-current-page="motion"] main { padding-top:12px; }
  .saved-rows .route-row>div:first-child {flex-basis:100%}
 }
 @media (max-width:980px) {
- .patrol-deck {grid-template-columns:minmax(0,1.15fr) minmax(288px,1fr);gap:10px}
+ .patrol-deck {gap:10px}
  .patrol-drive-body {padding:10px;gap:10px}
  .patrol-drive .dpad {grid-template-columns:repeat(3,36px);grid-auto-rows:34px;gap:3px}
  .patrol-view-bar,.patrol-panel-head {padding:7px 9px;gap:4px}
