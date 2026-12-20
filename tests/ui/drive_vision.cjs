@@ -91,6 +91,9 @@ module.exports=async function checkDriveVision(browser,port,opts={}){
   const frame=p.locator('#drive-marked-frame');
   const marked=id=>p.locator('[data-marked-id="'+id+'"]');
   await marked('ppe-front').click();await frame.waitFor({state:'visible'});
+  const [settings,result]=await Promise.all([p.locator('#drive-vision-panel').boundingBox(),p.locator('#drive-marked').boundingBox()]);
+  assert.ok(Math.abs(settings.y-result.y)<=1&&Math.abs(settings.height-result.height)<=1);
+  assert.ok(await frame.evaluate(el=>el.clientHeight>0&&el.clientWidth>0));
   assert.ok(await raw.evaluate(img=>img.isConnected&&img.naturalWidth>0&&!img.hidden&&!img.dataset.overlay));
   await capture(p,'vision-on');
   age='1.8';
@@ -122,6 +125,11 @@ module.exports=async function checkDriveVision(browser,port,opts={}){
    await p.setViewportSize({width:w,height:w<700?844:612});
    await p.evaluate(()=>window.scrollTo(0,0));
    await p.waitForTimeout(230);
+   if(w>720){
+    const [camera,controls,panel]=await Promise.all(['#patrol-live','#patrol-remote','#drive-vision-panel'].map(id=>p.locator(id).boundingBox()));
+    assert.ok(Math.abs(camera.height-controls.height)<=1&&Math.abs(camera.y-controls.y)<=1);
+    assert.ok(panel.y>=camera.y+camera.height&&Math.abs(panel.width-(controls.x+controls.width-camera.x))<=1);
+   }
    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth===innerWidth&&
      [...document.querySelectorAll('#drive-vision-panel button,#patrol-live [data-patrol-view]')].filter(b=>!b.hidden)
       .every(b=>b.getBoundingClientRect().right<=innerWidth)));

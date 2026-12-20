@@ -564,8 +564,10 @@ function routeEditorPage(){
  return heading()+operationPanel()+`
   <div class="patrol-console">
    <div class="patrol-deck drive-columns">
-    <div class="drive-live-stack">${patrolObservation(drive.signal)}${driveVisionPanel()}</div>
-    <div class="drive-control-stack">${compactDrivePanel()}${driveResultView()}</div>
+    ${patrolObservation(drive.signal)}
+    ${compactDrivePanel()}
+    ${driveVisionPanel()}
+    ${driveResultView()}
     <div class="drive-map">
      <div class="drive-map-card">
       ${navigationMapCard()}

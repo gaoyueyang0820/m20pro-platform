@@ -60,7 +60,32 @@ module.exports=async function checkDriveConsole(browser,port){
   };
   await p.goto(base+'/#motion');
   await p.waitForSelector('#nav-map');
+  await p.setViewportSize({width:1149,height:613});
+  const rowBounds=()=>p.evaluate(()=>{
+   const camera=document.querySelector('#patrol-live').getBoundingClientRect();
+   const controls=document.querySelector('#patrol-remote').getBoundingClientRect();
+   return [Math.abs(camera.top-controls.top),Math.abs(camera.bottom-controls.bottom)];
+  });
+  await p.locator('.drive-selection>summary').click();
+  assert.ok((await rowBounds()).every(d=>d<=1),'the camera should match the expanded driving controls');
+  await p.locator('.drive-selection>summary').click();
+  await p.locator('[data-console-section="patrol-map"]').click();
+  // A click must not change the screen position or scale of an existing
+  // map point as the neighboring editor grows and shrinks.
+  const transform=()=>p.locator('#nav-map').evaluate(svg=>{
+   const matrix=svg.getScreenCTM();
+   return [matrix.a,matrix.d,matrix.e,matrix.f];
+  });
+  const initial=await transform();
   await add(.4,.5);
+  await p.waitForFunction(()=>points.length===1);
+  assert.deepEqual(await transform(),initial);
+  await add(.55,.5);
+  await p.waitForFunction(()=>points.length===2);
+  assert.deepEqual(await transform(),initial);
+  await ui('undo-waypoint').click();
+  await p.waitForFunction(()=>points.length===1);
+  assert.deepEqual(await transform(),initial);
   await p.locator('#route-advanced>summary').click();
   await p.locator('#goal-yaw-mode').selectOption('manual');
   await p.locator('#goal-yaw').fill('90');
@@ -78,7 +103,6 @@ module.exports=async function checkDriveConsole(browser,port){
   await p.locator('#patrol-collection>summary').click();
   // In a short two-column window a long editor must leave both the map
   // tools and the route name reachable, even at the bottom of the page.
-  await p.setViewportSize({width:1149,height:613});
   const mapPanel=p.locator('.drive-map'),planPanel=p.locator('.drive-plan');
   const sizes=await p.evaluate(()=>{
    const rect=s=>document.querySelector(s).getBoundingClientRect();

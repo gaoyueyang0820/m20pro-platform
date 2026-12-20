@@ -15,8 +15,7 @@ body[data-current-page="motion"] main { padding-top:12px; padding-bottom:42px; }
  align-items:start;
 }
 .patrol-deck>* { min-width:0; }
-.patrol-observation {background:var(--deck);color:var(--deck-text);min-width:0}
-.drive-live-stack,.drive-map-card {
+.patrol-observation,.drive-map-card {
  border:1px solid var(--deck-line);border-radius:var(--r);overflow:hidden;
  background:var(--deck);color:var(--deck-text);
 }
@@ -43,14 +42,14 @@ body[data-current-page="motion"] main { padding-top:12px; padding-bottom:42px; }
 .patrol-view-actions .icon {width:15px;height:15px}
 .patrol-view-actions [data-ui="drive-camera-retry"] {padding:5px 8px}
 .patrol-view-actions [data-ui="drive-camera-retry"]:disabled {display:none}
-.drive-live-stack button:focus-visible,.patrol-map button:focus-visible {outline:2px solid var(--deck-highlight);outline-offset:-2px}
+.patrol-observation button:focus-visible,#drive-vision-panel button:focus-visible,.patrol-map button:focus-visible {outline:2px solid var(--deck-highlight);outline-offset:-2px}
 #patrol-viewport {min-width:0;display:grid;position:relative;background:#0c1d24}
 #patrol-viewport .camera-feed {height:clamp(176px,28vh,358px);width:100%;aspect-ratio:auto;border-radius:0;min-width:0}
 #patrol-viewport[data-view="both"] {grid-template-columns:repeat(2,minmax(0,1fr));gap:1px}
 #patrol-viewport[data-view="both"] .camera-hud {left:6px;right:6px;gap:4px;align-items:flex-start;flex-wrap:wrap}
 #patrol-viewport[data-view="both"] .camera-placeholder {padding:28px 8px 8px;font-size:var(--fs-xs)}
-#drive-vision-panel,#drive-vision-summary {border-top:1px solid var(--deck-line);background:#10252e;padding:4px 12px;font-size:var(--fs-xs)}
-#drive-vision-summary {color:#c1eddf;padding-block:9px;overflow-wrap:anywhere}
+#drive-vision-panel,#drive-vision-summary {border:1px solid var(--deck-line);border-radius:var(--r);background:#10252e;color:var(--deck-text);padding:4px 12px;font-size:var(--fs-xs)}
+#drive-vision-summary {grid-column:1/-1;color:#c1eddf;padding-block:9px;overflow-wrap:anywhere}
 .drive-detector {display:flex;align-items:center;gap:6px;padding:8px 0;flex-wrap:wrap}
 .drive-detector+.drive-detector {border-top:1px solid var(--deck-line)}
 .drive-detector>div {display:flex;flex:1 1 130px;align-items:baseline;flex-wrap:wrap;gap:3px 10px;min-width:0}
@@ -63,10 +62,25 @@ body[data-current-page="motion"] main { padding-top:12px; padding-bottom:42px; }
 #drive-result-choices {display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 0 8px}
 #drive-result-choices>span {color:#bad0d5;margin-right:3px}
 #drive-result-choices button {padding-inline:7px;min-height:29px}
-#drive-marked {margin:10px 0 0;background:var(--deck);padding:9px 12px 12px;border-radius:var(--r);font-size:var(--fs-xs)}
-.drive-control-stack {min-width:0}
+#drive-marked {margin:0;background:var(--deck);padding:9px 12px 12px;border-radius:var(--r);font-size:var(--fs-xs)}
 #drive-marked figcaption {display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-bottom:6px;color:#dbf2ef}
 #drive-marked img {display:block;width:100%;height:clamp(140px,24vh,300px);object-fit:contain;background:#081c25;border-radius:var(--r-sm)}
+@media (min-width:721px) {
+ .patrol-observation,.patrol-drive,#drive-vision-panel,#drive-marked {align-self:stretch}
+ .patrol-observation {display:flex;flex-direction:column}
+ #patrol-viewport {flex:1 0 clamp(176px,28vh,358px)}
+ #patrol-viewport .camera-feed {height:auto;contain:size}
+ #drive-vision-panel {display:grid;align-content:center}
+ .patrol-deck:has(#drive-marked[hidden]) #drive-vision-panel {
+  grid-column:1/-1;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  column-gap:24px;
+ }
+ .patrol-deck:has(#drive-marked[hidden]) .drive-detector+.drive-detector {border:0}
+ #drive-vision-note,#drive-results {grid-column:1/-1}
+ #drive-marked {display:flex;flex-direction:column}
+ #drive-marked img {flex:1;min-height:140px;contain:size}
+}
 
 /* Motion controls */
 .patrol-drive {overflow:hidden;display:flex;flex-direction:column;min-height:calc(clamp(176px,28vh,358px) + 91px)}
@@ -78,7 +92,7 @@ body[data-current-page="motion"] main { padding-top:12px; padding-bottom:42px; }
 .patrol-drive .dpad button {border-radius:7px;font-size:17px;touch-action:none}
 .patrol-drive .dpad .center {font-size:var(--fs-sm)}
 .patrol-drive-options {min-width:0}
-.patrol-drive-options small {color:var(--ink-2);font-size:var(--fs-xs)}
+.patrol-drive-options small {display:block;color:var(--ink-2);font-size:var(--fs-xs);text-wrap:balance}
 .patrol-drive-buttons {display:flex;gap:6px}
 .patrol-drive-buttons .btn {height:32px;flex:1;max-width:92px}
 .patrol-speed {display:flex;justify-content:space-between;margin-top:10px;font-size:var(--fs-sm)}
@@ -120,18 +134,22 @@ body[data-current-page="motion"] main { padding-top:12px; padding-bottom:42px; }
  .patrol-deck.map-expanded .drive-plan {grid-template-rows:auto 1fr}
  .patrol-deck.map-expanded .patrol-editor {grid-column:2;grid-row:1/3}
 }
-/* Leave the sticky header and footer clear. The map can grow alongside a
-   long editor without introducing another scroll area or trapping saved routes. */
+/* Size the map from the viewport, never from the number of waypoints.
+   Otherwise a click can scale the map under the pointer before the next one. */
 @media (min-width:721px) and (min-height:550px), (min-width:1060px) and (min-height:470px) {
+ .patrol-deck:not(:has(#route-advanced[open],#patrol-collection[open])) {
+  --map-limit:clamp(400px,62dvh,540px);
+ }
  .patrol-deck:not(.map-expanded) .drive-map:not(:has(#patrol-saved[open])) {
   --map-inset:calc(var(--topbar-h) + 60px);
   position:sticky;
   top:var(--map-inset);
-  align-self:stretch;
+  align-self:start;
   display:flex;
   flex-direction:column;
   min-height:min-content;
-  max-height:calc(100dvh - var(--map-inset) - 42px);
+  height:calc(100dvh - var(--map-inset) - 42px);
+  max-height:var(--map-limit,none);
  }
  .patrol-deck:not(.map-expanded) :is(.drive-map-card,.patrol-map,.navigation-map-stage) {
   display:flex;
@@ -298,13 +316,7 @@ body[data-current-page="motion"] main { padding-top:12px; padding-bottom:42px; }
 }
 @media (max-width:720px) {
  .patrol-deck,.patrol-deck.map-expanded .drive-plan {grid-template-columns:minmax(0,1fr)}
- .drive-live-stack,.drive-control-stack {display:contents}
- #patrol-live {order:1;border:1px solid var(--deck-line);border-radius:var(--r);overflow:hidden}
- #patrol-remote {order:2}
- #drive-vision-panel,#drive-vision-summary {order:3;color:var(--deck-text);border-radius:var(--r);padding:6px 10px}
- #drive-marked {order:4;margin:0}
- .drive-map {order:5}
- .drive-plan {order:6}
+ #drive-vision-panel,#drive-vision-summary {padding:6px 10px}
  .patrol-drive {min-height:0}
  #patrol-viewport .camera-feed {height:clamp(154px,46vw,245px)}
  .drive-selection summary {min-height:39px}
