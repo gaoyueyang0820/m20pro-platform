@@ -20,11 +20,15 @@ class PeopleSampler:
         self.feed.subscribe()
 
     def sample(self):
-        packet = self.feed.read_raw(self.sequence, 3.)
+        packet = self.feed.read_raw_stamped(self.sequence, 3.)
         if packet is None:
-            raise ValueError('暂未取得新鲜相机画面')
-        self.sequence, frame, captured_at, _ = packet
-        return dict(sampled_at=captured_at, values={'people': self.source.count_people(frame, size=416)})
+            raise ValueError(self.feed.status().get('quality_error') or '暂未取得新鲜相机画面')
+        stamp, frame, captured_at = packet
+        self.sequence = stamp.sequence
+        people = self.source.count_people(frame, size=416)
+        if not stamp.current(1.):
+            raise ValueError('识别期间相机画面已失效，请等待新的采样')
+        return dict(sampled_at=captured_at, values={'people': people})
 
     def close(self):
         self.feed.close()

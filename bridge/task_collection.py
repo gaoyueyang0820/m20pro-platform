@@ -84,6 +84,8 @@ def collection_page(data, run_id, offset, page_size=100):
     if type(offset) is not int or offset < 0:
         raise ValueError('采集记录页码无效')
     path = collection_path(data, run_id)
+    if path.parent.is_symlink():
+        raise ValueError('采集记录目录异常')
     if not path.is_file():
         return dict(ok=True, run_id=run_id, rows=[], next_offset=None)
     if path.is_symlink():
@@ -132,6 +134,8 @@ class RouteCollection:
         with self.journal_lock:
             if self.done.is_set():
                 return
+            if self.path.parent.is_symlink():
+                raise ValueError('采集记录目录异常')
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             if self.path.is_symlink():
                 raise ValueError('采集记录路径异常')

@@ -26,7 +26,7 @@ function fixture(){
  const map={id:'map',robot_map_name:'room',verified_for_robot:true,robot_ip:'fixture',origin:[0,0],height:100,resolution:.1,grid_id:0};
  const c=vm.createContext({console,performance,setTimeout,clearTimeout,setInterval(){},AbortController,crypto:require('node:crypto').webcrypto,
   S:{mode:'live',ip:'fixture',server_instance:'server',connection_generation:1,online:true,pose:{Location:0},nav:{status:'idle'},autonomy:{active:false},mapping:false,maps:[map],routes:[],navigation_preparation:{client_intent_protocol:1,verify_current_localization:true}},
-  page:'navigation',navIntent:'goal',mapId:'map',routeId:null,points:[{x:2,y:3}],mapLibrary:{active:'room',maps:[{name:'room'}]},location:{hash:'#navigation'},ui:{},
+  page:'motion',navIntent:'goal',mapId:'map',routeId:null,points:[{x:2,y:3}],mapLibrary:{active:'room',maps:[{name:'room'}]},location:{hash:'#motion'},ui:{},
   $:lookup,selectedMap:()=>c.S.maps.find(m=>m.id===c.mapId),navigationMapReady:()=>c.mapId==='map'&&c.mapLibrary.active==='room',routeOptions:()=>({}),
   text:(id,value)=>{const n=nodes.get('#'+id);if(n)n.textContent=value;},toast:(...args)=>toasts.push(args),renderPoints(){},render(){},update(){},drawMap(){},fetchState:async()=>{},runRoute(){},
   window:{addEventListener:(event,fn)=>(events[event]||=[]).push(fn)},

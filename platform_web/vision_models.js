@@ -33,7 +33,17 @@ for(const kind of ['person','ppe','counting'])ui['check-'+kind]=async()=>{
 const modelVisionUpdate=update;
 update=function(){modelVisionUpdate();if(page!=='vision')return;paintModelCheck();
  const on=$('[data-ui="ppe-start"]'),off=$('[data-ui="ppe-stop"]');
- if(on)on.disabled=S.mode==='demo'||!!S.ppe?.enabled;
- if(off)off.disabled=!S.ppe?.enabled;
+ const available=S.mode==='live'&&S.online===true&&stateFresh(),enabled=!!S.ppe?.enabled;
+ const camera=$('#ppe-camera');
+ if(!camera)return;
+ camera.disabled=enabled;
+ if(enabled&&S.ppe.camera)camera.value=S.ppe.camera;
+ if(on){on.disabled=!available||enabled;on.hidden=enabled;}
+ if(off){off.disabled=!enabled||!stateFresh();off.hidden=!enabled;}
+ if(!available)text('ppe-camera-status',S.mode==='demo'?'离线演示未接入相机，可在模型与检查中使用样图。':'等待机器人连接，暂时无法实时识别。');
+ if(!available||!S.ppe?.fresh){text('ppe-count','—');if(enabled)text('ppe-state',available?'等待新画面':'等待连接');}
+ for(const id of ['camera-front','camera-rear']){
+  const button=$('[data-ui="'+id+'"]');if(button)button.disabled=!available;
+ }
 };
 ui['ppe-stop']=async()=>{const camera=S.ppe?.camera;await api('/api/ppe/stop',{});await fetchState();if(camera&&$('#camera-'+camera))cameraOpen(camera);toast('安全帽识别已停止');};

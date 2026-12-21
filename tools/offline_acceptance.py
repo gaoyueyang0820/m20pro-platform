@@ -43,14 +43,27 @@ GROUPS={
               'test_platform.PlatformTests.test_bounded_relative_control_expires_without_next_http_request'],
     'navigation':['test_point_goal','test_navigation_planner','test_navigation_planning_v3','test_point_navigation_runtime','test_live_traversability','test_live_surface_localization','test_navigation_lifecycle','test_navigation_diagnostics'],
     'lifecycle':['test_autonomy','test_localization_runtime','test_mapping_request_identity','test_operations_lifecycle','test_delivery_boundary','test_platform_instance'],
-    'localization':['test_localization_recovery','test_localization_runtime','test_mapping_observation'],
+    'localization':['test_localization_recovery','test_localization_runtime','test_mapping_observation',
+                    'test_pose_monitor.PoseMonitorTests.test_actual_unready_pose_series_is_never_frozen_into_a_trusted_marker'],
     'maps':['test_map_change_policy','test_map_fusion','test_map_learning','test_map_update_v3','test_mapping_save_outcomes'],
     'ui':[],
 }
 JS_TESTS=['test_autonomy_ui.cjs','test_navigation_ui.cjs','test_cloud_ui.cjs',
           'test_camera_player.cjs','test_model_check_ui.cjs','test_navigation_status.cjs']
-REPLAY_FIXTURES=['native_zero_progress.json','narrow_forward_scan.json','conflicting_map_candidate.json','localization_contract.json']
+REPLAY_FIXTURES={
+    'native_zero_progress.json':'recorded_native_navigation_stall',
+    'narrow_forward_scan.json':'recorded_supported_floor',
+    'conflicting_map_candidate.json':'recorded_rejected_candidate',
+    'localization_contract.json':'verified_installed_contract',
+    'fusion_deferred_20261102.json':'recorded_fusion_deferred',
+    'pose_status_drift_20261102.json':'recorded_pose_status_drift',
+}
+# The legacy pose excerpt stored only a digest. The archived source at this
+# fixed relative path was identified by that digest. Always compare it again.
+POSE_SOURCE='data/reviews/live-20261102/stationary-pose-dual-backend.json'
 REQUIRED={
+    'legacy_replay_cases':['PoseMonitorTests.test_actual_unready_pose_series_is_never_frozen_into_a_trusted_marker',
+                           'SavedObservationTests.test_fusion_attaches_saved_session_identity_to_structured_rejection'],
     'frontier_information_gain_and_coverage':['test_two_rooms_with_occluded_doorway_reach_98_percent_coverage',
         'test_three_rooms_with_offset_doors_complete_without_dense_rescanning','test_two_occluded_rooms_with_continuous_commands'],
     'continuous_point_navigation':['test_narrow_doorway_with_full_body','test_static_wall_requires_a_detour',
@@ -143,9 +156,17 @@ def source_inventory():
     paths|=set((ROOT/'native').glob('*.cpp'))|set((ROOT/'native').glob('*.so'))
     paths|={ROOT/'platform_web/index.html',Path(__file__).resolve()}
     paths|=set(ROOT.glob('requirements*.txt'))|{ROOT/'package.json',ROOT/'package-lock.json'}
-    paths|=set(FIXTURES.glob('*.json'))|set(FIXTURES.glob('*.cjs'))
-    paths|=set((ROOT/'tests/fixtures').glob('*.json'))
-    return {p.relative_to(ROOT).as_posix():digest(p) for p in sorted(paths) if p.is_file()}
+    paths|=set(FIXTURES.glob('*.cjs'))|set((ROOT/'tests/fixtures').glob('*.json'))
+    hashes={p.relative_to(ROOT).as_posix():digest(p) for p in sorted(paths) if p.is_file()}
+    for path in sorted(FIXTURES.glob('*.json')):
+        # Unreadable evidence gets a structured manifest entry. It must not
+        # abort inventory and prevent unrelated tests from running.
+        try:
+            if not path.is_symlink() and path.is_file():
+                hashes[path.relative_to(ROOT).as_posix()]=digest(path)
+        except OSError:
+            continue
+    return hashes
 
 
 def runtime_inventory():
@@ -185,16 +206,135 @@ def syntax_check(inventory):
     return failures
 
 
+class EvidenceFormatError(ValueError):
+    pass
+
+
+class UnknownEvidenceSchema(ValueError):
+    pass
+
+
+def _evidence_spec(filename,record):
+    """Normalize known encodings without changing the archived inputs."""
+    if not isinstance(record,dict):
+        raise EvidenceFormatError('expected_json_object')
+    version=record.get('schema_version')
+    kind=record.get('kind')
+    sources=record.get('provenance')
+    if 'schema_version' in record or 'kind' in record:
+        if type(version) is not int or version!=1:
+            raise UnknownEvidenceSchema('unsupported_schema_version')
+        schema='v1'
+        required={
+            'recorded_native_navigation_stall':{'rows':list,'native_monitor_samples':list},
+            'recorded_supported_floor':{'scan':dict},
+            'recorded_rejected_candidate':{'metrics':dict},
+            'verified_installed_contract':{'source':str,'normal':int,'lost':int,'initializing':int},
+        }
+        if not isinstance(kind,str) or kind not in required:
+            raise UnknownEvidenceSchema('unsupported_record_kind')
+        if any(type(record.get(k)) is not t or t is not int and not record[k] for k,t in required[kind].items()):
+            raise EvidenceFormatError('missing_or_invalid_payload')
+        if kind=='verified_installed_contract' and sources is None:
+            # An installed firmware enum declaration, not a recording.
+            sources=[]
+    elif 'REAL_POSE_ROWS' in record or 'REAL_POSE_SOURCE_SHA256' in record:
+        schema='legacy_pose_20261102';kind='recorded_pose_status_drift'
+        rows=record.get('REAL_POSE_ROWS')
+        if (not isinstance(rows,list) or not rows or any(not isinstance(row,list) or len(row)!=9
+                or any(type(v) not in (int,float) or not math.isfinite(v) for v in row) for row in rows)):
+            raise EvidenceFormatError('invalid_pose_rows')
+        sources=[dict(path=POSE_SOURCE,sha256=record.get('REAL_POSE_SOURCE_SHA256'))]
+    elif 'source_sha256' in record or 'poses_text' in record:
+        schema='legacy_fusion_20261102';kind='recorded_fusion_deferred'
+        if (not isinstance(record.get('poses_text'),str) or not record['poses_text'].strip()
+                or not isinstance(record.get('evidence'),dict) or not isinstance(record.get('alignment'),dict)
+                or not all(record['alignment'].get(k) for k in ('metrics','decision','frames'))):
+            raise EvidenceFormatError('invalid_fusion_payload')
+        sources=[dict(path=record.get('source'),sha256=record.get('source_sha256'))]
+    else:
+        raise UnknownEvidenceSchema('unrecognized_record_format')
+    if filename in REPLAY_FIXTURES and REPLAY_FIXTURES[filename]!=kind:
+        raise EvidenceFormatError('unexpected_record_kind')
+    if sources is None:sources=[]
+    if not isinstance(sources,list):
+        raise EvidenceFormatError('invalid_provenance_list')
+    return schema,kind,sources
+
+
+def _evidence_source(item):
+    if not isinstance(item,dict) or not isinstance(item.get('path'),str):
+        raise EvidenceFormatError('invalid_source_path')
+    rel=Path(item['path'])
+    if not rel.parts or rel.parts[0]!='data' or '..' in rel.parts or rel.is_absolute():
+        raise EvidenceFormatError('invalid_source_path')
+    path=(ROOT/rel).resolve()
+    if ROOT.resolve()/'data' not in path.parents:
+        raise EvidenceFormatError('source_outside_data_directory')
+    sha=item.get('sha256')
+    if not isinstance(sha,str) or not re.fullmatch('[A-Fa-f0-9]{64}',sha):
+        raise EvidenceFormatError('invalid_source_digest')
+    try:
+        available=path.is_file()
+        matches=digest(path)==sha.lower() if available else None
+    except OSError:
+        available=False;matches=None
+    return dict(path=rel.as_posix(),available=available,source_hash_matches=matches)
+
+
 def evidence_manifest():
     result=[]
     for file in sorted(FIXTURES.glob('*.json')):
-        record=json.loads(file.read_text());origins=[]
-        for item in record.get('provenance',[]):
-            path=ROOT/item['path']
-            origins.append(dict(path=item['path'],available=path.is_file(),
-                                source_hash_matches=digest(path)==item['sha256'] if path.is_file() else None))
-        result.append(dict(fixture=file.relative_to(ROOT).as_posix(),kind=record['kind'],sources=origins))
+        row=dict(fixture='tests/fixtures/runtime_replay/'+file.name,kind=None,schema=None,sources=[])
+        result.append(row)
+        try:
+            if file.is_symlink():raise EvidenceFormatError('symlinked_fixture')
+            record=json.loads(file.read_text(encoding='utf-8'))
+            schema,kind,sources=_evidence_spec(file.name,record)
+            row.update(schema=schema,kind=kind)
+            for item in sources:
+                row['sources'].append(_evidence_source(item))
+            paths={s['path'] for s in row['sources']}
+            required_sources=2 if kind in ('recorded_native_navigation_stall','recorded_rejected_candidate') else 1
+            if kind=='verified_installed_contract':
+                row['provenance']='declared_contract'
+                required_sources=0
+            elif schema=='legacy_pose_20261102':
+                row['provenance']='legacy_path_and_recorded_digest'
+            else:
+                row['provenance']='recorded_paths_and_digests'
+            if any(s['source_hash_matches'] is False for s in row['sources']):
+                row.update(status='failed',error='source_hash_mismatch')
+            elif len(paths)<required_sources:
+                row.update(status='unavailable',error='missing_provenance')
+            elif any(not s['available'] for s in row['sources']):
+                row.update(status='unavailable',error='source_unavailable')
+            else:
+                row['status']='passed'
+        except UnknownEvidenceSchema as exc:
+            row.update(status='unsupported',error=str(exc))
+        except EvidenceFormatError as exc:
+            row.update(status='failed',error=str(exc))
+        except (UnicodeError,json.JSONDecodeError,RecursionError):
+            row.update(status='failed',error='invalid_json')
+        except (OSError,RuntimeError):
+            row.update(status='unavailable',error='fixture_unreadable')
+        except (ValueError,OverflowError):
+            row.update(status='failed',error='invalid_record')
     return result
+
+
+def evidence_summary(evidence):
+    fixtures={Path(row['fixture']).name for row in evidence}
+    missing=sorted(REPLAY_FIXTURES.keys()-fixtures)
+    sources=[s for row in evidence for s in row['sources']]
+    failed=[row['fixture'] for row in evidence if row['status']=='failed']
+    incomplete=[row['fixture'] for row in evidence if row['status'] in ('unsupported','unavailable')]
+    return dict(evidence_status='failed' if failed else 'unavailable' if missing or incomplete else 'passed',
+                missing_replay_fixtures=missing,invalid_evidence=failed,incomplete_evidence=incomplete,
+                missing_raw_evidence=[s['path'] for s in sources if not s['available']],
+                changed_raw_evidence=[s['path'] for s in sources if s['source_hash_matches'] is False],
+                verified_raw_sources=sum(s['source_hash_matches'] is True for s in sources))
 
 
 def clean_environment():
@@ -225,6 +365,8 @@ def run_command(command,timeout=180):
             environment['YOLO_CONFIG_DIR']=str(Path(temporary)/'model-settings')
             process=subprocess.run(sandbox_command(command),cwd=ROOT,env=environment,
                                    capture_output=True,text=True,timeout=timeout)
+        if process.returncode and process.stderr.lstrip().startswith('sandbox-exec:'):
+            raise RuntimeError('OS network-denial sandbox could not start. Worker not verified.')
         return dict(returncode=process.returncode,elapsed_s=round(time.monotonic()-started,3),
                     stdout=process.stdout,stderr=process.stderr,os_network_denied=True)
     except (RuntimeError,subprocess.TimeoutExpired,OSError) as exc:
@@ -259,7 +401,15 @@ def recorded_replay():
     from bridge.ros_sensors import RosSensors
     import threading
     results=[]
-    def check(name,fn,kind='pure_code_replay'):
+    manifest={Path(row['fixture']).name:row for row in evidence_manifest()}
+    def check(name,fn,kind='pure_code_replay',fixture=None):
+        if fixture is not None:
+            entry=manifest.get(fixture,{})
+            if entry.get('status')!='passed':
+                status='failed' if entry.get('status')=='failed' else 'unavailable'
+                results.append(dict(name=name,kind=kind,status=status,fixture=fixture,
+                                    error=entry.get('error','fixture_missing')))
+                return
         try:
             details=fn();results.append(dict(name=name,kind=kind,status='passed',details=details))
         except FileNotFoundError as exc:
@@ -318,10 +468,10 @@ def recorded_replay():
             with patch('m20.platform_core.time.sleep'):link._vel_loop()
             assert emitted==[[0,0,0]] and not any(link._vel.values()),kind
         return dict(stale_moving_command_zeroed=True,wall_clock_skew_cannot_extend_motion=True,real_socket_created=False,hardware_stop_verified=False)
-    check('recorded_native_zero_output',stall,'historical_failure_evidence')
-    check('recorded_narrow_forward_passage',narrow)
-    check('recorded_conflicting_candidate_rejected',candidate)
-    check('installed_localization_contract',location)
+    check('recorded_native_zero_output',stall,'historical_failure_evidence','native_zero_progress.json')
+    check('recorded_narrow_forward_passage',narrow,fixture='narrow_forward_scan.json')
+    check('recorded_conflicting_candidate_rejected',candidate,fixture='conflicting_map_candidate.json')
+    check('installed_localization_contract',location,fixture='localization_contract.json')
     check('late_frame_cache_does_not_extend_deadline',cache)
     check('transport_deadline_without_next_request',transport_deadline)
     return results
@@ -393,7 +543,7 @@ def run_javascript():
     node=shutil.which('node')
     if not node:return dict(status='unavailable',error='Node.js unavailable'),None
     files=[ROOT/'tests'/name for name in JS_TESTS]
-    missing=[p.name for p in files if not p.is_file()]
+    missing=[p.name for p in files+[FIXTURES/'node_offline_guard.cjs'] if not p.is_file()]
     if missing:return dict(status='unavailable',missing=missing),None
     command=[node,'--require',str(FIXTURES/'node_offline_guard.cjs'),'-e',
              'for (const file of process.argv.slice(1)) require(file)']+[str(p) for p in files]
@@ -402,8 +552,12 @@ def run_javascript():
         if line.startswith('OFFLINE_NODE_GUARD='):blocked=json.loads(line.split('=',1)[1])['blocked']
     count=lambda key: int(re.findall(r'^# '+key+r' (\d+)\s*$',run['stdout'],re.M)[-1]) if re.findall(r'^# '+key+r' (\d+)\s*$',run['stdout'],re.M) else None
     result=dict(returncode=run['returncode'],elapsed_s=run['elapsed_s'],os_network_denied=run['os_network_denied'],
-                tests_run=count('tests'),passed=count('pass'),failed=count('fail'),blocked_effects=blocked,files=JS_TESTS)
-    result['status']='unavailable' if run['returncode'] is None else 'passed' if run['returncode']==0 and blocked==[] and count('fail')==0 and count('tests') else 'failed'
+                tests_run=count('tests'),passed=count('pass'),failed=count('fail'),skipped=count('skipped'),
+                cancelled=count('cancelled'),todo=count('todo'),blocked_effects=blocked,files=JS_TESTS)
+    if run['returncode'] is None:result['status']='unavailable'
+    elif run['returncode'] or blocked!=[] or count('fail')!=0 or not count('tests'):result['status']='failed'
+    elif count('pass')!=count('tests'):result['status']='not_verified'
+    else:result['status']='passed'
     return result,run
 
 
@@ -436,10 +590,8 @@ def main():
     report=dict(schema_version=1,created_at=datetime.now(timezone(timedelta(hours=8))).isoformat(),
                 mode='strict_offline',scope='computer source and local fixtures only',robot_state='NOT_CHECKED_OFFLINE',
                 deployment_state='NOT_CHECKED_OFFLINE',physical_validation='NOT_PASSED_BY_THIS_TOOL',
-                source_hashes=before,runtime_metadata=runtime_before,syntax_errors=syntax_check(before),evidence=evidence_manifest(),
-                missing_replay_fixtures=[name for name in REPLAY_FIXTURES if not (FIXTURES/name).is_file()])
-    missing_provenance=[s['path'] for f in report['evidence'] for s in f['sources'] if s.get('source_hash_matches') is False]
-    report['changed_raw_evidence']=missing_provenance
+                source_hashes=before,runtime_metadata=runtime_before,syntax_errors=syntax_check(before),evidence=evidence_manifest())
+    report.update(evidence_summary(report['evidence']))
     probe='self-test' if args.guard_self_test else 'replay'
     run=run_command([sys.executable,str(Path(__file__).resolve()),'--_worker',probe],30)
     report['guard_self_test' if args.guard_self_test else 'replay']=parse_worker(run)
@@ -460,7 +612,10 @@ def main():
     after=source_inventory();observed_after=source_observation(after)
     report['source_changed_during_check']=sorted(set(changed(before,after)+changed(observed_before,observed_after)))
     runtime_after=runtime_inventory();report['runtime_changed_during_check']=runtime_before!=runtime_after
-    checks=[not report['syntax_errors'],not missing_provenance,not report['source_changed_during_check'],not report['runtime_changed_during_check'],report.get('replay',report.get('guard_self_test',{})).get('status')=='passed']
+    report['evidence_changed_during_check']=report['evidence']!=evidence_manifest()
+    checks=[not report['syntax_errors'],args.guard_self_test or report['evidence_status']=='passed',
+            not report['source_changed_during_check'],not report['runtime_changed_during_check'],
+            not report['evidence_changed_during_check'],report.get('replay',report.get('guard_self_test',{})).get('status')=='passed']
     if args.tests:
         checks.extend([not report['missing_test_modules'],python_result.get('status')=='passed' if any(GROUPS[x] for x in groups) else True,js_result.get('status')=='passed' if 'ui' in groups else True])
     all_pass=all(checks)
@@ -469,13 +624,21 @@ def main():
     if args.record_baseline and all_pass and complete_coverage:
         BASELINE.write_text(json.dumps(dict(schema_version=1,created_at=report['created_at'],source_hashes=after,runtime_metadata=runtime_after,python_tests=python_result.get('tests_run'),javascript_tests=js_result.get('tests_run')),ensure_ascii=False,indent=2)+'\n')
         report['baseline_recorded']=True
-    previous=json.loads(BASELINE.read_text()) if BASELINE.is_file() else None
+    previous=None
+    if BASELINE.is_file():
+        try:
+            previous=json.loads(BASELINE.read_text(encoding='utf-8'))
+            if not isinstance(previous,dict) or not isinstance(previous.get('source_hashes'),dict):
+                raise ValueError('invalid_baseline')
+        except (OSError,ValueError,RecursionError):
+            previous=None
+            report['baseline_error']='unreadable_or_invalid_baseline'
     delta=changed(previous['source_hashes'],after) if previous else None
     runtime_matches=previous is not None and previous.get('runtime_metadata')==runtime_after
     report['source_consistency']=dict(tested_baseline_available=previous is not None,changed_since_tested=delta,matches_tested_source=delta==[] if previous else False,runtime_metadata_matches_tested=runtime_matches)
     unavailable=report.get('replay',report.get('guard_self_test',{})).get('status')=='unavailable' or python_result.get('status')=='unavailable' or js_result.get('status')=='unavailable'
-    failures=bool(report['syntax_errors'] or missing_provenance or report.get('replay',report.get('guard_self_test',{})).get('status')=='failed' or python_result.get('status')=='failed' or js_result.get('status')=='failed')
-    if report['source_changed_during_check'] or report['runtime_changed_during_check']:status='SOURCE_CHANGED_DURING_CHECK';exit_code=2
+    failures=bool(report['syntax_errors'] or (not args.guard_self_test and report['evidence_status']=='failed') or report.get('replay',report.get('guard_self_test',{})).get('status')=='failed' or python_result.get('status')=='failed' or js_result.get('status')=='failed')
+    if report['source_changed_during_check'] or report['runtime_changed_during_check'] or report['evidence_changed_during_check']:status='SOURCE_CHANGED_DURING_CHECK';exit_code=2
     elif failures:status='FAILED';exit_code=1
     elif unavailable or not all_pass:status='NOT_FULLY_VERIFIED';exit_code=2
     elif args.guard_self_test and not args.tests:status='GUARD_VERIFIED';exit_code=0
@@ -489,6 +652,9 @@ def main():
     for name,log in logs:(OUTPUT/(stamp+'-'+name+'.log')).write_text(log['stdout']+'\n'+log['stderr'])
     print(json.dumps(dict(status=status,elapsed_s=report['elapsed_s'],python_tests=python_result.get('tests_run'),javascript_tests=js_result.get('tests_run'),
                          matches_tested_source=report['source_consistency']['matches_tested_source'],source_changed_during_check=report['source_changed_during_check'],
+                         evidence_status=report['evidence_status'],missing_replay_fixtures=report['missing_replay_fixtures'],
+                         invalid_evidence=report['invalid_evidence'],incomplete_evidence=report['incomplete_evidence'],
+                         verified_raw_sources=report['verified_raw_sources'],
                          report=str(dest),physical_validation=report['physical_validation']),ensure_ascii=False,indent=2))
     return exit_code
 

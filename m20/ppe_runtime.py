@@ -45,7 +45,7 @@ class HelmetAlerts:
 class SharedPPEDetector(original.PPEDetector):
     def __init__(self,app,model_pool=None):
         super().__init__();self.app=app;self.halt=threading.Event()
-        self.condition=threading.Condition(self.lock);self.sequence=0
+        self.condition=threading.Condition(self.lock);self.sequence=0;self.stamp=None
         self.alerts=HelmetAlerts(original.PPE_PERSIST,original.PPE_COOLDOWN)
         self.model_pool=model_pool or SimpleNamespace(model=None,lock=threading.Lock())
 
@@ -60,14 +60,14 @@ class SharedPPEDetector(original.PPEDetector):
             feed=self.app.cameras.get(cam)
             self.halt.clear();self.cam=cam;self.enabled=True;self.error=None
             self.last_dets=[];self.last_dets_time=0.;self.last_frame_time=0.;self.last_infer_ms=None
-            self.last_annotated=None;self.last_annotated_time=0.;self._annotated=None
+            self.last_annotated=None;self.last_annotated_time=0.;self._annotated=None;self.stamp=None
             self.alerts=HelmetAlerts(original.PPE_PERSIST,original.PPE_COOLDOWN)
             self._thread=threading.Thread(target=self._run,args=(feed,),daemon=True);self._thread.start()
         return True,'安全帽识别已启动'
 
     def stop(self):
         with self.condition:
-            self.halt.set();self.enabled=False;self.last_dets=[];self._annotated=None
+            self.halt.set();self.enabled=False;self.last_dets=[];self._annotated=None;self.stamp=None
             self.condition.notify_all()
         return True,'安全帽识别已停止'
 
@@ -86,21 +86,23 @@ class SharedPPEDetector(original.PPEDetector):
             if self.halt.is_set():return
             feed.subscribe();subscribed=True;last=-1
             while not self.halt.is_set():
-                packet=feed.read(last,.5)
+                packet=feed.read_perception(last,.5)
                 if not packet:
-                    with self.condition:self.error=feed.status().get('error') or '等待最新相机画面'
+                    if feed.closed:raise ValueError('相机连接已更换，请重新开启识别')
+                    status=feed.status()
+                    with self.condition:self.error=status.get('quality_error') or status.get('error') or '等待最新相机画面'
                     continue
-                last,jpeg=packet
-                with feed.condition:
-                    if last!=feed.sequence:continue
-                    captured=feed.at
+                stamp,jpeg=packet
+                if stamp.sequence<=last:continue
+                last=stamp.sequence;captured=stamp.captured
+                if not stamp.current(1.):continue
                 frame=original.cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),original.cv2.IMREAD_COLOR)
                 if frame is None:continue
                 with self.model_pool.lock:
                     if self.halt.is_set():return
                     started=time.monotonic();rows=detections(self.model,frame,original.PPE_CONF)
                 infer_ms=(time.monotonic()-started)*1000
-                if time.time()-captured>1:
+                if not stamp.current(1.):
                     with self.condition:self.error='识别画面延迟过大，正在等待最新帧'
                     continue
                 # Original renderer expects integer image coordinates.
@@ -110,6 +112,10 @@ class SharedPPEDetector(original.PPEDetector):
                 if not encoded[0]:continue
                 with self.condition:
                     if self.halt.is_set():return
+                    if not stamp.current(1.):continue
+                    if self.stamp and not self.stamp.current(1.):
+                        self.alerts=HelmetAlerts(original.PPE_PERSIST,original.PPE_COOLDOWN)
+                    self.stamp=stamp
                     self.last_dets=rows;self.last_dets_time=captured;self.last_frame_time=captured
                     self.last_infer_ms=round(infer_ms,1);self.last_annotated=annotated;self.last_annotated_time=captured
                     self._annotated=encoded[1].tobytes();self.sequence+=1;self.error=None
@@ -128,9 +134,9 @@ class SharedPPEDetector(original.PPEDetector):
         deadline=time.monotonic()+timeout
         with self.condition:
             while self.enabled:
-                age=time.time()-self.last_frame_time
-                if self._annotated and self.sequence!=after and age<2:
-                    return self.sequence,self._annotated,age
+                now=time.monotonic()
+                if self._annotated and self.stamp and self.sequence!=after and self.stamp.current(1.,now):
+                    return self.sequence,self._annotated,now-self.stamp.captured
                 remaining=deadline-time.monotonic()
                 if remaining<=0:break
                 self.condition.wait(remaining)
@@ -139,9 +145,13 @@ class SharedPPEDetector(original.PPEDetector):
     def status(self):
         status=super().status()
         with self.lock:
-            status.update(counts={name:sum(r['class_name']==name for r in self.last_dets) for name in ['Hardhat','NO-Hardhat','Person','Safety Vest']},
+            now=time.monotonic()
+            fresh=bool(self.enabled and self._annotated and self.stamp and self.stamp.current(1.,now))
+            rows=self.last_dets if fresh else []
+            status.update(counts={name:sum(r['class_name']==name for r in rows) for name in ['Hardhat','NO-Hardhat','Person','Safety Vest']},
                           model_name='Construction-PPE-Detection / ppe.pt',shared_camera=True,
-                          fresh=bool(self.enabled and self._annotated and time.time()-self.last_frame_time<2))
+                          last_frame_age=round(now-self.stamp.captured,1) if self.stamp else None,
+                          det_count=len(rows),fresh=fresh)
         return status
 
 
@@ -192,7 +202,7 @@ class PPESources:
         primary = active[0] if active else self.requested[0]
         events = sorted((event for status in statuses.values() for event in status['events']),
                         key=lambda event: event.get('ts', 0), reverse=True)
-        camera_status = {key: {name: status.get(name) for name in ('enabled', 'fresh', 'det_count', 'last_infer_ms', 'error')}
+        camera_status = {key: {name: status.get(name) for name in ('enabled', 'fresh', 'det_count', 'counts', 'last_infer_ms', 'error')}
                          for key, status in statuses.items()}
         return dict(statuses[primary], enabled=bool(active), camera='both' if len(active) == 2 else primary,
                     cameras=camera_status, det_count=sum(statuses[key]['det_count'] for key in active), events=events[:20])

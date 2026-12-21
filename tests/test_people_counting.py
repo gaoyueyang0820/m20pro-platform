@@ -6,6 +6,7 @@ from unittest.mock import patch
 import cv2,numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from m20.people_counting import CountLedger,PeopleCounter,TRACKER
+from m20.camera_streams import FrameStamp
 
 class LedgerTests(unittest.TestCase):
     def test_confirmation_stops_one_frame_false_positive(self):
@@ -22,13 +23,16 @@ class LedgerTests(unittest.TestCase):
 class Feed:
     def __init__(self,once=False):
         self.condition=threading.RLock();self.sequence=0;self.at=0;self.users=0;self.allowed=True;self.once=once
+        self.generation=1;self.epoch=0;self.usable=True;self.closed=False
         self.jpeg=cv2.imencode('.jpg',np.zeros((240,320,3),np.uint8))[1].tobytes()
     def subscribe(self):self.users+=1
     def unsubscribe(self):self.users-=1
-    def read(self,after,timeout):
+    def read_perception(self,after,timeout):
         time.sleep(.025)
         if not self.allowed or self.once and self.sequence:return None
-        with self.condition:self.sequence+=1;self.at=time.time();return self.sequence,self.jpeg
+        with self.condition:
+            self.sequence+=1;self.at=time.monotonic()
+            return FrameStamp(self,self.generation,self.epoch,self.sequence,self.at),self.jpeg
     def status(self):return dict(error=None)
 
 class Boxes(list):
@@ -68,6 +72,13 @@ class RuntimeTests(unittest.TestCase):
         m=FakeModel();m.started=threading.Event();m.release=threading.Event();c,feed,m=self.make(Feed(once=True),m)
         c.start();self.assertTrue(m.started.wait(2));c.control({'action':'reset'});m.release.set();time.sleep(.1)
         self.assertEqual(c.status()['frames'],0);self.assertEqual(c.status()['total_tracks'],0);self.assertIsNone(c.frame(timeout=.01))
+    def test_camera_reconnect_discards_inflight_track_and_prior_evidence(self):
+        m=FakeModel();m.started=threading.Event();m.release=threading.Event();c,feed,m=self.make(Feed(once=True),m)
+        c.start();self.assertTrue(m.started.wait(2))
+        with feed.condition:feed.epoch+=1
+        m.release.set();self.wait(lambda:c.status()['segment_breaks']>=1)
+        self.assertFalse(c.status()['fresh']);self.assertEqual(c.status()['frames'],0)
+        self.assertIsNone(c.status()['current']);self.assertEqual(c.status()['total_tracks'],0)
     def test_stale_frame_is_not_reported_as_zero_people_or_fresh_video(self):
         c,feed,m=self.make();c.start();self.wait(lambda:c.status()['current']==2);feed.allowed=False
         self.wait(lambda:not c.status()['fresh'],2)
@@ -102,11 +113,19 @@ class FrameHTTPTests(unittest.TestCase):
         old=web.APP
         with tempfile.TemporaryDirectory() as directory:
             web.APP=web.Platform(Store(Path(directory)/'workspace.json'));web.TOKEN=None;web.ACCESS=None
-            web.APP.people=NS(frame=lambda **kw:(9,b'jpeg-bytes',.05),status=lambda:{})
+            calls=[]
+            def latest(**kw):
+                calls.append(kw)
+                return 9,b'jpeg-bytes',.05
+            web.APP.people=NS(frame=latest,status=lambda:{})
             server=web.ThreadingHTTPServer(('127.0.0.1',0),web.Handler);t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
             try:
                 with urlopen('http://127.0.0.1:%d/api/people/snapshot'%server.server_port,timeout=3) as response:
                     self.assertIn('attachment',response.headers['Content-Disposition']);self.assertEqual(response.headers['X-Frame-Sequence'],'9');self.assertEqual(response.read(),b'jpeg-bytes')
+                with urlopen('http://127.0.0.1:%d/api/people/frame?after=8&camera=rear&session_started=1234.25'%server.server_port,timeout=3) as response:
+                    self.assertEqual(response.read(),b'jpeg-bytes')
+                    self.assertEqual(calls[-1],dict(after=8,timeout=1,camera='rear',session_started=1234.25))
+                self.assertIsNone(calls[0]['camera'])
             finally:server.shutdown();server.server_close();web.APP.hub.close();web.APP=old
 
 if __name__=='__main__':unittest.main()

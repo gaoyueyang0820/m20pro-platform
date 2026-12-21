@@ -281,10 +281,15 @@ class PlatformAutonomyTests(unittest.TestCase):
         self.app.mapping=True
         with self.assertRaisesRegex(ValueError,'继续当前采集'):self.app.autonomy.start(dict(mode='explore'))
     def test_inference_completion_does_not_refresh_source_timestamp(self):
+        from m20.camera_streams import CameraFeed,FrameStamp
         vision=self.app.autonomy.vision;self.app.demo=False
-        vision.row.update(ready=True,enabled=True);vision.frame_at=time.time()-1
+        feed=CameraFeed(None,'camera','front');feed.usable=True
+        stamp=FrameStamp(feed,feed.generation,feed.epoch,1,time.monotonic()-1)
+        vision.row.update(enabled=True)
+        vision._publish(vision.quit,stamp,b'stale',[person()])
         self.assertFalse(vision.snapshot()['fresh'])
-        vision.selection_frames[1]=(time.time()-1,[person()])
+        self.assertIsNone(vision.frame)
+        vision.selection_frames[1]=(stamp,[person()])
         with self.assertRaises(ValueError):vision.selected(1)
     def test_robot_service_without_new_sensor_contract_rejected_before_mapping(self):
         cases.PlatformTests.live(self)

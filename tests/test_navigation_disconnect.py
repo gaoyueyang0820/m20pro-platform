@@ -83,6 +83,92 @@ class DisconnectMissionTests(unittest.TestCase):
         self.start();saved=self.saved[-1];m=ResidentMission();m.restore(saved)
         self.assertEqual(m.phase,'interrupted');self.assertIsNone(m.step(frame(),3))
         with self.assertRaises(ValueError):m.start(dict(request(),id='4'*32),frame(),4)
+    def test_heartbeat_after_expiry_does_not_extend_the_previous_lease(self):
+        for policy in ['stop','resident_stop']:
+            m=self.start(policy)
+            m.pulse('1'*32,'2'*32,6.01)
+            stop=m.step(frame(stamp=2.),6.15)
+            self.assertEqual(stop['kind'],'cancel')
+            self.assertEqual(m.job['after_stop'],'cancelled')
+
+    def test_delayed_stillness_does_not_need_a_second_ack(self):
+        m=self.start('resident_stop');a=m.step(frame(),7.)
+        m.dispatched(a,dict(seq=1),7.)
+        m.step(frame(cancel_confirmed=True,still=False,idle_confirmed=False),7.15)
+        self.assertTrue(m.job['cancel_acknowledged'])
+        self.assertEqual(m.phase,'stopping')
+        self.assertFalse(m.public()['stop_confirmed'])
+        self.assertIsNone(m.step(frame(cancel_confirmed=False,still=True,idle_confirmed=False),8.5))
+        self.assertFalse(m.public()['stop_confirmed'])
+        m.step(frame(cancel_confirmed=False,still=True,idle_confirmed=True),9.5)
+        self.assertTrue(m.public()['stop_confirmed'])
+        self.assertEqual(m.phase,'cancelled')
+
+    def test_lost_ack_can_be_reconciled_by_fresh_idle_and_stationary_feedback(self):
+        m=self.start('resident_stop');a=m.step(frame(),7.)
+        m.dispatched(a,dict(seq=1),7.)
+        m.step(frame(still=True,idle_confirmed=True,external_task=True),7.2)
+        self.assertFalse(m.public()['stop_confirmed'])
+        m.step(frame(still=False,idle_confirmed=True),7.5)
+        self.assertFalse(m.public()['stop_confirmed'])
+        m.step(frame(still=True,idle_confirmed=True),7.7)
+        self.assertEqual(m.phase,'cancelled')
+
+    def test_cancel_retry_has_a_bound_and_never_sends_another_goal(self):
+        m=self.start('resident_stop')
+        issued=[]
+        for now in range(7,61):
+            a=m.step(frame(still=False,idle_confirmed=False),now)
+            if a:
+                issued.append(a['kind']);m.dispatched(a,dict(seq=now),now)
+        self.assertEqual(issued,['cancel']*3)
+        self.assertFalse(m.public()['stop_confirmed'])
+        m.cancel('1'*32,'2'*32,61,retry_id='3'*32)
+        action=m.step(frame(),61.)
+        self.assertEqual(action['kind'],'cancel')
+        m.dispatched(action,dict(seq=61),61.)
+        for now in range(62,90):
+            m.cancel('1'*32,'2'*32,now,retry_id='3'*32)
+            action=m.step(frame(),now)
+            if action:
+                self.assertEqual(action['kind'],'cancel')
+                m.dispatch_failed(action,'offline',now)
+        self.assertEqual(m.job['stop_attempts'],3)
+
+    def test_restart_with_inflight_stop_disposes_old_socket_receipt_and_cancels_only(self):
+        m=self.start('return');a=m.step(frame(),7.)
+        m.dispatched(a,dict(seq=7,sent_monotonic=7.),7.)
+        m.step(frame(cancel_confirmed=True,still=False),7.1)
+        data=copy.deepcopy(self.saved[-1])
+        restored=ResidentMission()
+        restored.restore(data)
+        self.assertEqual(restored.phase,'interrupted')
+        self.assertNotIn('cancel_receipt',restored.job)
+        restored.cancel('1'*32,'2'*32,.1)
+        new=restored.step(frame(still=True,cancel_confirmed=True),.2)
+        self.assertEqual(new['kind'],'cancel')
+        self.assertFalse(restored.public()['stop_confirmed'])
+        restored.dispatched(new,dict(seq=8),.21)
+        restored.step(frame(still=True,idle_confirmed=True),.3)
+        self.assertEqual(restored.phase,'cancelled')
+        self.assertNotIn('return_points',restored.job)
+
+    def test_transition_waypoint_is_preserved_by_specification_and_driver(self):
+        value=request('resident_stop')
+        value['points'][0].update(type=0,yaw_mode='auto')
+        result=specification(value)
+        self.assertEqual(result['points'][0]['type'],0)
+        self.assertEqual(result['points'][0]['yaw_mode'],'auto')
+        with tempfile.TemporaryDirectory() as folder:
+            driver=NativeMissionDriver(None,None,folder,'192.0.2.1')
+            driver._map=lambda:MAP;driver.expected=MAP
+            driver.planner=Mock()
+            driver.planner.cell.return_value=(40,30)
+            driver.planner.fits.return_value=True
+            with patch('bridge.resident_mission.atomic'):
+                q=driver.prepare(dict(kind='goal',point=result['points'][0],returning=False),frame())
+            self.assertEqual(q['PointInfo'],0)
+
     def test_trace_rejects_pose_jump_and_keeps_loop_order(self):
         t=MeasuredTrace()
         poses=[(0,0,0),(.5,0,0),(.5,.5,math.pi/2),(0,.5,math.pi),(0,0,-math.pi/2)]
@@ -179,7 +265,11 @@ class ResidentAdapterTests(unittest.TestCase):
             (1002,4):dict(monotonic_at=now,items={'MotionStatus':dict(LinearX=0,LinearY=0,OmegaZ=0)})}
         driver=NativeMissionDriver(None,None,'.','192.0.2.1')
         driver.link=Obj(record=lambda t,c:rows.get((t,c),{}));driver.cancel_receipt=dict(seq=7,sent_monotonic=now-.1)
-        self.assertEqual(driver.stop_frame(),dict(cancel_confirmed=True,still=True))
+        self.assertTrue(driver.stop_frame()['cancel_confirmed'])
+        self.assertTrue(driver.stop_frame()['still'])
+        self.assertFalse(driver.stop_frame()['idle_confirmed'])
+        rows[1007,1]=dict(monotonic_at=now,items=dict(Value=0,Status=0))
+        self.assertTrue(driver.stop_frame()['idle_confirmed'])
         rows[1004,1]['seq']=6;self.assertFalse(driver.stop_frame()['cancel_confirmed'])
     def test_cancellation_never_targets_another_operators_goal(self):
         driver=NativeMissionDriver(None,None,'.','192.0.2.1')

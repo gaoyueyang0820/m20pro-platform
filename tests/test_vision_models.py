@@ -73,14 +73,16 @@ class PPEStreamTests(unittest.TestCase):
 
     def test_dual_detectors_reuse_camera_feeds_and_share_one_model(self):
         import cv2,numpy as np
+        from m20.camera_streams import FrameStamp
         class Feed:
             def __init__(self):
-                self.condition=threading.RLock();self.sequence=1;self.at=time.time();self.users=0
+                self.condition=threading.RLock();self.sequence=1;self.at=time.monotonic();self.users=0
+                self.generation=1;self.epoch=0;self.usable=True;self.closed=False
                 self.jpeg=cv2.imencode('.jpg',np.zeros((240,320,3),np.uint8))[1].tobytes()
             def subscribe(self):self.users+=1
             def unsubscribe(self):self.users-=1
-            def read(self,after,timeout):
-                if after!=1:return 1,self.jpeg
+            def read_perception(self,after,timeout):
+                if after!=1:return FrameStamp(self,1,0,1,self.at),self.jpeg
                 time.sleep(.02);return None
             def status(self):return dict(error=None)
         feeds={key:Feed() for key in ('front','rear')};requested=[];loads=[]
@@ -93,6 +95,9 @@ class PPEStreamTests(unittest.TestCase):
             for key in feeds:
                 packet=detectors.detector(key).frame(-1,2)
                 self.assertIsNotNone(packet);self.assertTrue(packet[1].startswith(b'\xff\xd8'))
+                feeds[key].epoch+=1
+                self.assertFalse(detectors.detector(key).status()['fresh'])
+                self.assertIsNone(detectors.detector(key).frame(-1,.01))
             self.assertEqual(detectors.status()['camera'],'both')
             self.assertCountEqual(requested,['front','rear']);self.assertEqual(len(loads),1)
             detectors.stop()

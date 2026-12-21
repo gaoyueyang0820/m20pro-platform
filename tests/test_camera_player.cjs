@@ -12,7 +12,7 @@ function fixture(){
  let blobId=0,failDecode=false;
  const context=vm.createContext({console,performance:{now:()=>performance.now()+10000},AbortController,setTimeout,clearTimeout,setInterval,clearInterval,Image:class{decode(){return failDecode?Promise.reject(Error('bad jpeg')):Promise.resolve();}},
   URL:{createObjectURL(){return 'blob:'+(++blobId);},revokeObjectURL(u){revoked.push(u);}},document:{hidden:false,createElement:element,addEventListener(type,fn){(listeners[type]||=[]).push(fn);}},
-  S:{mode:'live',online:true,ppe:{},cameras:{front:{fresh:false,width:800,height:600}}},page:'motion',driveView:'front',ui:{},
+  S:{mode:'live',online:true,ppe:{},cameras:{front:{fresh:false,width:800,height:600}}},page:'motion',ui:{},
   $:key=>items.get(key),text:(key,value)=>{calls.push([key,value]);},api:async(...args)=>calls.push(args),
   fetch:async()=>{throw Error('network interrupted');}});
  vm.runInContext(code,context);
@@ -53,8 +53,13 @@ test('closing a camera during image decode prevents late display and releases th
 
 test('reconnect invokes decoder recovery for only the selected view',async t=>{
  const f=fixture();t.after(()=>f.context.cameraClose('front'));f.context.cameraOpen=()=>{};
+ const viewport={dataset:{view:'rear'}};f.items.set('#patrol-viewport',viewport);
  await f.context.ui['drive-camera-retry']();
- assert.equal(f.calls[0][0],'/api/camera/reconnect');assert.equal(f.calls[0][1].camera,'front');
+ assert.equal(f.calls[0][0],'/api/camera/reconnect');assert.equal(f.calls[0][1].camera,'rear');
+ viewport.dataset.view='model';await f.context.ui['drive-camera-retry']();
+ assert.equal(f.calls.length,1);
+ viewport.dataset.view='both';await f.context.ui['drive-camera-retry']();
+ assert.deepEqual(f.calls.map(call=>call[1].camera),['rear','front','rear']);
 });
 
 test('hidden camera pane aborts its request and does not poll until visible again',async t=>{

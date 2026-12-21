@@ -12,12 +12,12 @@ function fixture(){
  const routeButton=element('run');nodes.set('[data-route-run]',routeButton);
  const ctx=vm.createContext({console,performance,setTimeout,clearTimeout,AbortController,crypto:require('node:crypto').webcrypto,
   S:{mode:'live',ip:'fixture',server_instance:'server',connection_generation:1,navigation_preparation:{client_intent_protocol:1,verify_current_localization:true},online:true,pose:{Location:1},mapping:false,autonomy:{active:false},nav:{status:'idle'},maps:[{id:'map',robot_map_name:'room',robot_ip:'fixture',grid_id:0,verified_for_robot:true}],routes:[{id:'route',map_id:'map',points:[{x:2,y:1}],options:{nav_mode:1,speed:1}}]},
-  page:'navigation',location:{hash:'#navigation'},navIntent:'goal',mapId:'map',routeId:null,points:[{x:2,y:1}],pointNavigationEngine:'platform',
+  page:'motion',location:{hash:'#motion'},navIntent:'goal',mapId:'map',routeId:null,points:[{x:2,y:1}],pointNavigationEngine:'platform',
   goalSubmitting:false,goalReplanning:false,goalPlanBusy:false,goalPlanError:'',goalPlanDiagnostics:null,goalPlan:{plan_id:'OLD'},goalPlanKey:'',mapLibrary:{active:'room',maps:[{name:'room',grids:[0]}]},
   ui:{},$:s=>nodes.get(s),text:(id,value)=>{if(nodes.has('#'+id))nodes.get('#'+id).textContent=value;},
   goalKey:()=>[ctx.mapId,ctx.points[0]?.x,ctx.points[0]?.y,ctx.pointNavigationEngine].join('|'),navigationMapReady:()=>true,
   goalNavigationEngine:()=>nodes.get('#route-navigation-engine')?.value||'native',
-  routeOptions:()=>({nav_mode:1,speed:1}),invalidateGoalPlan:()=>{ctx.goalPlan=null;ctx.goalPlanKey='';},
+  routeOptions:()=>({nav_mode:1,speed:1}),routePayload:()=>structuredClone({map_id:ctx.mapId,points:ctx.points,options:ctx.routeOptions()}),invalidateGoalPlan:()=>{ctx.goalPlan=null;ctx.goalPlanKey='';},
   paintGoalPlan:()=>{nodes.get('[data-ui="go-goal"]').disabled=!ctx.goalPlan||!ctx.navigationMapReady();},drawMap(){},update(){},render(){},toast(){},fetchState:async()=>{},runRoute(){},
   window:{addEventListener:(event,fn)=>{(events[event]||=[]).push(fn);}},
   document:{hidden:false,createElement:()=>element(''),querySelectorAll:()=>[routeButton,nodes.get('[data-ui="start-nav"]'),nodes.get('[data-ui="goal-replan"]')],addEventListener:(event,fn)=>{(events[event]||=[]).push(fn);}}
@@ -73,6 +73,20 @@ test('saved patrol passes its configured native engine and return policy',async(
  const request=f.calls.find(call=>call.path==='/api/nav/start').data;
  assert.equal(request.engine,'native');assert.equal(request.disconnect_policy,'return');assert.equal(request.explicit_execution,true);
 });
+test('saved route cards and requests agree when legacy engine or return fields were never confirmed',async()=>{
+ const f=fixture(),route=f.ctx.S.routes[0];
+ route.options={...route.options,engine:'gos',disconnect_policy:'return'};
+ const brief=f.ctx.patrolBrief(route.points,route.options,true);
+ assert.match(brief,/原厂导航.*电脑请求停车.*断联无法保证立即停车/);
+ assert.doesNotMatch(brief,/原路返回|GOS/);
+ await f.ctx.runRoute(route.id);
+ const request=f.calls.find(call=>call.path==='/api/nav/start').data;
+ assert.equal(request.engine,'native');assert.equal(request.disconnect_policy,'stop');
+ assert.equal(route.options.disconnect_policy,'return');
+ const gos=f.ctx.patrolBrief([{type:1,station_action:{camera:'ball'}}],route.options,true);
+ assert.match(gos,/GOS 机载寻路.*GOS 机载请求停车/);
+ assert.doesNotMatch(gos,/电脑请求停车|原路返回/);
+});
 test('unavailable native continuation leaves the draft or saved route intact before preparation',async()=>{
  for(const draft of [false,true]){
   const f=fixture(),options={nav_mode:1,speed:1,engine:'native',disconnect_policy:'return',explicit_execution:true};
@@ -116,7 +130,7 @@ test('pause and manual takeover invalidate pending intent before their existing 
 });
 test('late localization success after target, map, connection, page or visibility change cannot start',async()=>{
  const changes=[f=>{f.ctx.points[0].x=3;},f=>{f.ctx.mapId='other';},f=>{f.ctx.S.ip='other';},
-  f=>{f.ctx.S.connection_generation++;},f=>{f.ctx.S.server_instance='new-server';},f=>{f.ctx.page='motion';f.ctx.location.hash='#motion';},
+  f=>{f.ctx.S.connection_generation++;},f=>{f.ctx.S.server_instance='new-server';},f=>{f.ctx.page='maps';f.ctx.location.hash='#maps';},
   f=>{f.ctx.document.hidden=true;}];
  for(const change of changes){
   const f=fixture(),gate=deferred();f.setResponder((path,data,options,previous)=>path.startsWith('/api/operations')?gate.promise:previous(path));
@@ -281,8 +295,33 @@ test('automatic localization recovery cannot late-start after cancellation',asyn
 test('ordinary patrol prepares its first goal and executes on the native planner',async()=>{
  const f=fixture();f.ctx.S.pose.Location=0;f.ctx.S.routes[0].points=[{x:2,y:1,yaw:1,type:0},{x:3,y:2,yaw:2,type:1}];
  await f.ctx.runRoute('route');const plan=f.calls.find(r=>r.path==='/api/nav/plan'),start=f.calls.find(r=>r.path==='/api/nav/start');
- assert.equal(plan.data.engine,'native');assert.equal(plan.data.yaw,null);
+ assert.equal(plan.data.engine,'native');assert.equal(plan.data.yaw,1);
  assert.equal(start.data.engine,'native');assert.equal(start.data.plan_id,undefined);
+});
+test('a changed readiness result after planning blocks the final dispatch',async()=>{
+ const f=fixture();f.ctx.S.pose.Location=0;
+ f.ctx.deviceRequirement=()=>f.ctx.S.estopped?{title:'软急停已锁定'}:null;
+ f.setResponder((path,data,options,previous)=>{
+  if(path==='/api/nav/plan')f.ctx.S.estopped=true;
+  return previous(path);
+ });
+ await assert.rejects(f.ctx.ui['go-goal'](),/软急停/);
+ assert.equal(started(f),false);
+});
+test('NOS resident_stop requires an explicit service capability and never falls back to desktop stop',async()=>{
+ for(const supported of [false,true]){
+  const f=fixture();f.ctx.S.pose.Location=0;
+  const route=f.ctx.S.routes[0];
+  route.options={engine:'native',explicit_execution:true,nav_mode:1,disconnect_policy:'resident_stop'};
+  if(supported)f.setResponder((path,data,options,previous)=>path==='/api/nav/resident/capabilities'?{available:true,policies:['resident_stop']}:previous(path));
+  if(supported){
+   await f.ctx.runRoute(route.id);
+   assert.equal(f.calls.at(-1).data.disconnect_policy,'resident_stop');
+  }else{
+   await assert.rejects(f.ctx.runRoute(route.id),/不支持/);
+   assert.equal(started(f),false);
+  }
+ }
 });
 test('legacy patrol uses native navigation and bypasses preview for a charging waypoint',async()=>{
  for(const docking of [false,true]){
@@ -317,4 +356,18 @@ test('a recoverable patrol planning conflict is handled before the final route s
  f.setResponder((path,data,options,previous)=>{if(path==='/api/nav/plan'&&planned++===0)throw Object.assign(Error('map overlap'),{navigation:{recommended_action:'relocalize_and_replan'}});return previous(path);});
  await f.ctx.runRoute('route');assert.equal(planned,2);assert.equal(f.calls.filter(r=>r.path==='/api/maps/localize-auto').length,1);
  assert.equal(f.calls.at(-1).path,'/api/nav/start');assert.equal(f.calls.at(-1).data.engine,'gos');
+});
+
+test('a newly reported active task removes old draft cancellation text',async()=>{
+ const f=fixture(),gate=deferred();f.ctx.S.pose.Location=0;
+ f.setResponder((path,data,options,previous)=>path==='/api/nav/plan'?gate.promise:previous(path));
+ const work=f.ctx.ui['go-goal']();await tick();
+ f.ctx.ui['cancel-preparation']();
+ const note=f.nodes.get('#navigation-preparation-status');
+ assert.ok(note);assert.match(note.textContent,/已撤销本次准备/);
+ f.ctx.S.nav={status:'cancelling',execution_state:'stop_unconfirmed'};f.ctx.update();
+ assert.equal(note.hidden,true);
+ gate.resolve({ok:true,plan_id:'obsolete'});await work;
+ assert.equal(started(f),false);
+ assert.ok(!paths(f).includes('/api/nav/cancel'));
 });

@@ -108,6 +108,18 @@ class FollowRuntimeTests(unittest.TestCase):
             self.assertEqual(self.app.velocity, [0., 0., 0.])
             self.assertEqual(a.state, 'paused')
 
+    def test_reconnect_after_decision_before_drive_sends_no_moving_command(self):
+        a = self.configure(); self.obstructed = False
+        a.follow_generation = 'source-one'
+        vision = a.vision.snapshot
+        a.vision.snapshot = lambda: dict(vision(), generation='source-one')
+        a.vision.current = lambda generation: False
+        with patch('m20.platform_hub.rpc', side_effect=self.transport):
+            self.start()
+            self.assertTrue(self.wait_for(lambda:not a.active), a.message)
+            self.assertIn('重新点选',a.message)
+            self.assertFalse(any(any(r['axes']) for r in self.app.link.output))
+
     def test_wall_clock_rollback_does_not_freshen_old_motion_feedback(self):
         a = self.configure(); self.obstructed = False
         original = self.app.link.record

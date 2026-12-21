@@ -44,7 +44,8 @@ class ScopedNativeStartTests(unittest.TestCase):
         entered=threading.Event();release=threading.Event();errors=[]
         def proxy(role,path,*args,**kwargs):
             if path=='/maps/build/status':return dict(phase='saved',in_progress=False)
-            if path=='/status':entered.set();release.wait(2);return dict(active='test')
+            if path=='/maps/list':entered.set();release.wait(2);return cases.synthetic_nos(role,path)
+            if path=='/maps/grid':return cases.synthetic_nos(role,path)
             raise AssertionError(path)
         self.app.proxy=proxy
         def start():

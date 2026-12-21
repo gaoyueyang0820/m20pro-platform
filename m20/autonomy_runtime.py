@@ -22,48 +22,76 @@ from m20.exploration_view import PausedExplorationView
 
 
 class PersonVision:
+    MAX_AGE=.65
+
     def __init__(self, app):
         self.app=app;self.lock=threading.RLock();self.thread=None;self.quit=threading.Event()
         self.row=dict(enabled=False,ready=False,detections=[],sequence=0,error=None)
-        self.jpeg=None;self.frame_at=0;self.selected_path=self.app.store.value.get('person_model_path');self.selection_frames={}
+        self.selected_path=self.app.store.value.get('person_model_path')
+        self.generation=0
+        # Camera sequences restart with a new source. Expose independent
+        # selection IDs, also unlikely to collide after a server restart.
+        self.sequence=uuid.uuid4().int & ((1<<44)-1)
+        self._clear()
+
+    def _clear(self):
+        self.jpeg=None;self.frame=None;self.selection_frames={}
+        self.row.update(ready=False,detections=[],error=None)
+
+    def _generation(self):
+        if self.frame is None:return str(self.generation)
+        return '%s:%s:%s'%(self.generation,self.frame.generation,self.frame.epoch)
 
     def start(self, path=''):
         import m20.m20_console as original
-        if self.app.demo:
-            self.row.update(enabled=True,ready=True,error=None)
-            return dict(ok=True,demo=True)
         with self.lock:
-            if self.thread and self.thread.is_alive():
-                if self.quit.is_set():raise ValueError('视觉线程正在关闭，请稍候再开启')
-                return dict(ok=True)
+            if self.app.demo:
+                self.stop()
+                self.row.update(enabled=True,ready=True)
+                return dict(ok=True,demo=True)
             model_path=Path(path or self.selected_path or default_path('person')).expanduser()
             if not model_path.is_file():raise ValueError('人员检测模型不存在，请恢复 models/yolo11n.pt 或选择自定义模型')
             if model_path.suffix.lower()!='.pt':raise ValueError('当前人员跟随适配器使用 Ultralytics .pt 检测模型')
             if original.YOLO is None:raise ValueError('当前 Python 环境未安装 ultralytics，请先安装视觉依赖')
-            self.selected_path=str(model_path.resolve());self.quit.clear()
-            self.app.store.value['person_model_path']=self.selected_path;self.app.store.save()
-            self.row.update(enabled=True,ready=False,error=None)
-            self.thread=threading.Thread(target=self._run,daemon=True);self.thread.start()
+            model_path=str(model_path.resolve())
+            if self.thread and self.thread.is_alive() and not self.quit.is_set() and self.selected_path==model_path:
+                return dict(ok=True)
+            self.stop()
+            self.selected_path=model_path
+            self.app.store.value['person_model_path']=model_path;self.app.store.save()
+            self.quit=threading.Event()
+            self.row.update(enabled=True)
+            self.thread=threading.Thread(target=self._run,args=(model_path,self.quit),daemon=True)
+            try:self.thread.start()
+            except Exception:
+                self.stop()
+                raise
         return dict(ok=True)
 
-    def _run(self):
+    def _run(self,model_path,quit_event):
         import m20.m20_console as original
         import numpy as np
         feed=None
         try:
-            model=original.YOLO(self.selected_path)
+            model=original.YOLO(model_path)
             names=model.names.values() if isinstance(model.names,dict) else model.names
             if not any(str(n).lower() in ['person','human','人','人员'] for n in names):
                 raise ValueError('这个模型不含 person / Person 人员类别')
+            if quit_event.is_set():return
             feed=self.app.cameras.get('front');feed.subscribe();sequence=-1
-            while not self.quit.is_set():
-                result=feed.read(sequence,.5)
-                if result is None:continue
-                sequence,jpeg=result
-                # Capture timestamp belongs to these bytes, not to inference finish.
-                with feed.condition:
-                    if sequence!=feed.sequence:continue
-                    captured=feed.at
+            while not quit_event.is_set():
+                result=feed.read_perception(sequence,.5)
+                if result is None:
+                    if feed.closed:raise ValueError('相机连接已更换，请重新开启识别')
+                    status=feed.status()
+                    with self.lock:
+                        if self.quit is quit_event and not quit_event.is_set():
+                            self.row['error']=status.get('quality_error') or status.get('error')
+                    continue
+                stamp,jpeg=result
+                if stamp.sequence<=sequence:continue
+                sequence=stamp.sequence
+                if not stamp.current(self.MAX_AGE):continue
                 frame=original.cv2.imdecode(np.frombuffer(jpeg,dtype=np.uint8),original.cv2.IMREAD_COLOR)
                 if frame is None:continue
                 h,w=frame.shape[:2];began=time.monotonic()
@@ -75,43 +103,71 @@ class PersonVision:
                         if str(model.names[int(b.cls[0])]).lower() not in ['person','human','人','人员']:continue
                         x1,y1,x2,y2=[float(v) for v in b.xyxy[0]]
                         detections.append(dict(box=[x1/w,y1/h,x2/w,y2/h],confidence=float(b.conf[0])))
-                with self.lock:
-                    self.jpeg=jpeg;self.frame_at=captured
-                    self.row.update(ready=True,sequence=sequence,detections=detections,error=None,
-                                    infer_ms=round((time.monotonic()-began)*1000),width=w,height=h)
-                self.quit.wait(.03)
+                self._publish(quit_event,stamp,jpeg,detections,width=w,height=h,infer_ms=round((time.monotonic()-began)*1000))
+                quit_event.wait(.03)
         except Exception as exc:
-            with self.lock:self.row.update(ready=False,error=str(exc))
+            with self.lock:
+                if self.quit is quit_event and not quit_event.is_set():
+                    self._clear();self.row.update(error=str(exc))
         finally:
             if feed:feed.unsubscribe()
-            with self.lock:self.row['enabled']=False
+            with self.lock:
+                if self.quit is quit_event and not quit_event.is_set():self.row['enabled']=False
+
+    def _publish(self,quit_event,stamp,jpeg,detections,**details):
+        with self.lock:
+            if (self.quit is not quit_event or quit_event.is_set() or not self.row['enabled']
+                    or not stamp.current(self.MAX_AGE)):return
+            if self.frame is not None:
+                if not self.frame.current(float('inf')):
+                    self.generation+=1
+                    self.selection_frames.clear()
+                elif self.frame.feed is not stamp.feed or stamp.sequence<=self.frame.sequence or stamp.captured<=self.frame.captured:
+                    return
+            self.sequence+=1
+            self.jpeg=jpeg;self.frame=stamp
+            self.row.update(ready=True,sequence=self.sequence,detections=detections,error=None,**details)
 
     def selected(self,sequence):
         with self.lock:
-            result=self.selection_frames.get(sequence)
-            if not result or time.time()-result[0]>.65:raise ValueError('选中画面已过期，请在最新画面中重新点选')
-            return result[1]
+            result=self.selection_frames.get(sequence) if type(sequence) is int else None
+            if (not result or not self.row['enabled'] or not self.row['ready'] or self.frame is None
+                    or not self.frame.current(self.MAX_AGE) or not result[0].current(self.MAX_AGE)):
+                raise ValueError('选中画面已过期，请在最新画面中重新点选')
+            return copy.deepcopy(result[1])
 
     def stop(self):
-        self.quit.set()
-        with self.lock:self.row.update(enabled=False,ready=False,detections=[]);self.jpeg=None
+        with self.lock:
+            self.quit.set();self.generation+=1;self._clear();self.row['enabled']=False
+
+    def current(self,generation):
+        with self.lock:
+            return (generation==self._generation() and self.row['enabled'] and self.row['ready']
+                    and (self.app.demo or self.frame is not None and self.frame.current(self.MAX_AGE)))
 
     def snapshot(self, image=False):
         with self.lock:
+            now=time.monotonic()
             row=copy.deepcopy(self.row)
-            row['age']=time.time()-self.frame_at if self.frame_at else None
-            row['fresh']=bool(row['ready'] and row['age'] is not None and row['age']<.65)
+            row['generation']=self._generation()
+            row['age']=now-self.frame.captured if self.frame is not None else None
+            row['fresh']=bool(row['enabled'] and row['ready'] and self.frame is not None and self.frame.current(self.MAX_AGE,now))
             row['model_name']=Path(self.selected_path or default_path('person')).name
             row['model_available']=Path(self.selected_path or default_path('person')).is_file()
-            if image and self.jpeg:
-                row['image']='data:image/jpeg;base64,'+base64.b64encode(self.jpeg).decode()
-                self.selection_frames[row['sequence']]=(self.frame_at,copy.deepcopy(row['detections']))
-                self.selection_frames={k:v for k,v in self.selection_frames.items() if time.time()-v[0]<.8}
             if self.app.demo and row['enabled']:
-                height=.40+.035*math.sin(time.monotonic()*.6)
-                center=.5+.10*math.sin(time.monotonic()*.3)
-                row.update(demo=True,fresh=True,age=0,sequence=int(time.monotonic()*5),
+                height=.40+.035*math.sin(now*.6)
+                center=.5+.10*math.sin(now*.3)
+                row.update(demo=True,fresh=True,age=0,sequence=int(now*5),
                            detections=[dict(box=[center-.08,.35,center+.08,.35+height],confidence=.96)])
+            elif not row['fresh']:
+                row.update(ready=False,detections=[])
+                self.selection_frames.clear()
+            else:
+                row.update(source_sequence=self.frame.sequence,captured_monotonic=self.frame.captured)
+                if image and self.jpeg:
+                    row['image']='data:image/jpeg;base64,'+base64.b64encode(self.jpeg).decode()
+                    self.selection_frames={k:v for k,v in self.selection_frames.items() if v[0].current(self.MAX_AGE,now)}
+                    self.selection_frames[row['sequence']]=(self.frame,copy.deepcopy(row['detections']))
             return row
 
 
@@ -208,7 +264,7 @@ class MotionProgress:
 
 class Autonomy:
     def __init__(self,app):
-        self.app=app;self.vision=PersonVision(app);self.active=False;self.run_id=None
+        self.app=app;self.vision=PersonVision(app);self.active=False;self.run_id=None;self.follow_generation=None
         self.state='idle';self.mode=None;self.message='选择自主建图或跟随人员';self.lease=0
         self.explorer=None;self.target=None;self.started=0;self.scan=None;self.result_maps=[];self.map_view=None;self.finished_elapsed=0
         self.deadline=None;self.timing=deque(maxlen=180);self.scan_timing={}
@@ -302,7 +358,11 @@ class Autonomy:
         with self.app.lock:
             self.watchdog()
             if not self.active or self.run_id!=run_id or self.context is not None and not self.app.hub.same_context(self.context):return False
-            if (forward or side or yaw) and not self.app.demo and (valid_until is None or time.monotonic()>valid_until):
+            if (self.mode=='follow' and self.follow_generation is not None and (forward or side or yaw)
+                    and not self.vision.current(self.follow_generation)):
+                self.pause('人员画面已过期或相机已更换，已停车；请重新点选')
+                return False
+            if (forward or side or yaw) and not self.app.demo and (valid_until is None or time.monotonic()>=valid_until):
                 self.app.set_velocity(dict(forward=0,yaw=0),autonomous=True)
                 self.message='已停车，等待新一帧感知后继续'
                 self.timing.append(dict(self.scan_timing,reason='decision_expired',lock_ms=round((time.monotonic()-began)*1000,1)))
@@ -376,9 +436,11 @@ class Autonomy:
             if mode=='follow':
                 if self.app.mapping:raise ValueError('请先停止并保存建图，再开始人员跟随')
                 if self.app.basic.get('ControlUsageMode') not in [0,2]:raise ValueError('请先切换常规或辅助驾驶模式')
-                vision=self.vision.snapshot()
-                if not vision['fresh']:raise ValueError(vision.get('error') or '等待新鲜的 YOLO 人员检测画面')
-                selected=vision['detections'] if self.app.demo else self.vision.selected(req.get('sequence'))
+                with self.vision.lock:
+                    vision=self.vision.snapshot()
+                    if not vision['fresh']:raise ValueError(vision.get('error') or '等待新鲜的 YOLO 人员检测画面')
+                    selected=vision['detections'] if self.app.demo else self.vision.selected(req.get('sequence'))
+                    self.follow_generation=vision['generation']
                 index=req.get('person')
                 if isinstance(index,bool) or not isinstance(index,int) or not 0<=index<len(selected):raise ValueError('请点选要跟随的人')
                 box=selected[index]['box']
@@ -847,7 +909,8 @@ class Autonomy:
                 else:
                     consumed_sequence=cached['sequence']
                     vision=self.vision.snapshot()
-                    if not vision['fresh']:raise ValueError('人员识别或相机更新中断，已停车；请重新点选')
+                    if not vision['fresh'] or vision.get('generation')!=self.follow_generation:
+                        raise ValueError('人员识别或相机更新中断，已停车；请重新点选')
                     if vision['sequence']==last_vision and not new_scan:
                         time.sleep(.03);continue
                     if vision['sequence']!=last_vision:

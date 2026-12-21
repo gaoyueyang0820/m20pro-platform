@@ -19,6 +19,7 @@ import uuid
 import zipfile
 import m20.platform_host as platform_host
 import m20.robot_discovery as robot_discovery
+from m20.drive_network import AOS_WIFI_PROBE,wifi_status
 from m20.ssh_identity import endpoint_name,known_keys,valid_alias,write_alias
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError,URLError
@@ -330,6 +331,24 @@ class Connections:
             raise ValueError(message)
         if p.returncode or response.get('ok') is False:raise ValueError(response.get('err','远端操作失败'))
         return response
+
+    def aos_wifi_status(self, ip):
+        try:
+            with self.lock:
+                target = self._aos_target()
+                if self.done or target['host'] != ip or not self.key.is_file():
+                    return wifi_status('unavailable')
+            reply = self.remote('aos', AOS_WIFI_PROBE, {}, timeout=3,
+                                expected=dict(target=target, aos=ip))
+            with self.lock:
+                if self.done or self._aos_target() != target:
+                    return wifi_status('unavailable')
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            return wifi_status('unavailable')
+        dbm = reply.get('rssi_dbm')
+        if reply.get('status') == 'wifi' and type(dbm) is int and -127 <= dbm < 0:
+            return wifi_status('wifi', dbm)
+        return wifi_status('disconnected' if reply.get('status') == 'disconnected' else 'unavailable')
 
     @staticmethod
     def bundle(include_patrol_model=False, *, vision_runtime=None):

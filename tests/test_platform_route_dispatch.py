@@ -31,7 +31,7 @@ class PlatformRouteDispatchTests(unittest.TestCase):
         self.assertEqual(reply['execution'],'platform_trajectory')
         submitted=a.point_navigation.start.call_args.args[0]
         self.assertEqual(submitted['id'],route['id']);self.assertEqual(submitted['points'],route['points'])
-        self.assertIsNone(self.planning[0]['yaw']);self.assertEqual(self.planning[0]['x'],-5.)
+        self.assertEqual(self.planning[0]['yaw'],.6);self.assertEqual(self.planning[0]['x'],-5.)
     def test_operator_patrol_defaults_to_native_with_legacy_route_settings(self):
         a,route=self.prepare();a.demo=False
         route['options']=dict(engine='platform',disconnect_policy='finish',pause_at_point=True)
@@ -123,7 +123,7 @@ class PlatformRouteDispatchTests(unittest.TestCase):
         self.assertNotEqual(temporary['id'],route['id'])
         self.assertEqual(a.store.value['routes'],[route])
     def test_current_matching_preview_is_reused_but_wrong_preview_is_replanned(self):
-        a,route=self.prepare();query=dict(map_id='demo',x=-5.,y=-3.,yaw=None,engine='platform');plan=a.plan_goal(query)
+        a,route=self.prepare();query=dict(map_id='demo',x=-5.,y=-3.,yaw=.6,engine='platform');plan=a.plan_goal(query)
         a.start_route(dict(id=route['id'],engine='platform',plan_id=plan['plan_id']))
         self.assertEqual(a.plan_goal.call_count,1)
         a.goal_plans[plan['plan_id']]['result']['requested_goal']['x']=30.

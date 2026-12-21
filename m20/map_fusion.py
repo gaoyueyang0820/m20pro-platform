@@ -214,31 +214,12 @@ def register_pcl(source,target):
 
 def read_grid(folder,grid_id=0):
     import numpy as np
-    stem='occ_grid'+('_'+str(grid_id) if grid_id else '')
-    if grid_id==0 and not (folder/(stem+'.pgm')).exists():stem='occ_grid_0'
-    config=(folder/(stem+'.yaml')).read_text();res=float(re.search(r'^resolution:\s*([^\n]+)',config,re.M)[1]);origin=json.loads(re.search(r'^origin:\s*(\[[^\]]+\])',config,re.M)[1])
-    if abs(origin[2])>1e-6:raise ValueError('续建当前要求栅格 origin yaw 为 0')
-    b=(folder/(stem+'.pgm')).read_bytes();tokens=[];position=0
-    while len(tokens)<4:
-        match=re.match(rb'\s+|#[^\n]*\n',b[position:])
-        if match:position+=len(match[0]);continue
-        match=re.match(rb'\S+',b[position:]);tokens.append(match[0]);position+=len(match[0])
-    kind,width,height,maximum=tokens;width,height,maximum=int(width),int(height),int(maximum)
-    if maximum!=255:raise ValueError('仅支持 8 位栅格')
-    if kind==b'P5':
-        position+=2 if b[position:position+2]==b'\r\n' else 1
-        raw=np.frombuffer(b[position:],dtype=np.uint8)
-    elif kind==b'P2':raw=np.array([int(v) for v in re.sub(rb'#[^\n]*',b'',b[position:]).split()],dtype=np.uint8)
-    else:raise ValueError('不支持此栅格编码')
-    if raw.size!=width*height:raise ValueError('栅格长度不匹配')
-    image=raw.reshape(height,width).copy()
-    def value(key,default):
-        match=re.search(r'^'+key+r':\s*([0-9.eE+-]+)',config,re.M);return float(match[1]) if match else default
-    negate=value('negate',0);occupied=value('occupied_thresh',.65);free=value('free_thresh',.196)
-    if negate not in [0,1] or not 0<=free<occupied<=1:raise ValueError('栅格占据参数无效')
-    probability=image.astype(np.float32)/255 if negate else 1-image.astype(np.float32)/255
-    image=np.where(probability>occupied,0,np.where(probability<free,254,205)).astype(np.uint8)
-    return dict(image=image,resolution=res,origin=origin,stem=stem)
+    from m20.map_grid import occupancy, read_grid_source
+    _,_,options,(width,height,pixels),stem=read_grid_source(folder,grid_id,fusion=True)
+    probability=occupancy(pixels,width,height,options['negate'])
+    image=np.where(probability>options['occupied_thresh'],0,
+                   np.where(probability<options['free_thresh'],254,205)).astype(np.uint8)
+    return dict(image=image,resolution=options['resolution'],origin=options['origin'],stem=stem)
 
 
 def fuse_grid(base,new,T,prior=None,confirmed_changes=None):

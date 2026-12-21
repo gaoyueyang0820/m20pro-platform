@@ -9,8 +9,8 @@ from collections import deque
 from m20.robot_geometry import BODY_HALF_LENGTH,BODY_HALF_WIDTH,CLEARANCE_HALF_LENGTH,CLEARANCE_HALF_WIDTH
 from m20.exploration_frontiers import FrontierSelector
 from m20.moving_obstacles import MovingObstacles
+from m20.obstacle_geometry import validate_cells, RESOLUTION
 
-RESOLUTION = .2
 RADIUS = .65  # Conservative circular envelope for the complete wheel-legged body.
 SUPPORT_RADIUS = .50  # Encloses the .84 x .506 m contact/body projection; clearance is separate.
 DIAGONAL_DIRECTIONS = tuple((math.cos(i*math.pi/4), math.sin(i*math.pi/4)) for i in range(1,8,2))
@@ -78,7 +78,8 @@ def clearance(scan, forward, yaw, side=0.):
         # Share the follower's exact obstacle rectangles. A coarse occupied
         # cell may touch the body while the measured points inside it do not.
         from m20.local_trajectory import LocalSurface
-        surface=LocalSurface.cached(scan)
+        try:surface=LocalSurface.cached(scan)
+        except (ValueError,OverflowError) as error:return False,str(error)
         if surface.precise:
             if not scan.get('floor') and not scan.get('measured_floor'):return False,'尚未收到有效地面观测，已停车'
             magnitude=math.hypot(forward,side);speed=max(0.,float(scan.get('_speed_mps',0)))
@@ -89,6 +90,9 @@ def clearance(scan, forward, yaw, side=0.):
             dx=distance*forward/magnitude if magnitude else 0.;dy=distance*side/magnitude if magnitude else 0.
             if surface.sweep_valid(dx,dy,yaw):return True,''
             return False,('行进方向或转身范围有障碍，已停车' if surface.last_failure=='obstacle' else '行进方向地面尚未看清，已停车')
+    else:
+        try:validate_cells(scan)
+        except (ValueError,OverflowError) as error:return False,str(error)
     free = supported_cells(scan)
     blocked = {tuple(p) for p in scan['obstacles']}
     if not free:return False,'尚未收到有效地面观测，已停车'
@@ -149,6 +153,7 @@ class Explorer:
         self._blocked_goal=None
 
     def ingest(self, scan):
+        validate_cells(scan)
         self.current_scan=scan
         x,y,yaw = scan['pose']
         if not all(math.isfinite(float(v)) for v in [x,y,yaw]):raise ValueError('建图位姿包含无效数值')
@@ -657,7 +662,8 @@ class PriorMap:
     """Old-map labels guide priority; they never substitute for live floor."""
     def __init__(self,grid,anchor):
         import base64
-        from m20.navigation_planner import pgm_pixels
+        from m20.map_grid import pgm_pixels, grid_parameters
+        grid=dict(grid,**grid_parameters(grid))
         self.w,self.h,self.pixels=pgm_pixels(base64.b64decode(grid['pgm'],validate=True))
         self.res=grid['resolution'];self.origin=grid['origin'];self.negate=grid.get('negate',0)
         self.free=grid.get('free_thresh',.196);self.occupied=grid.get('occupied_thresh',.65)
@@ -672,7 +678,7 @@ class PriorMap:
         x=self.anchor['x']+self.c*dx-self.s*dy;y=self.anchor['y']+self.s*dx+self.c*dy
         gx=math.floor((x-self.origin[0])/self.res);gy=self.h-1-math.floor((y-self.origin[1])/self.res)
         if not 0<=gx<self.w or not 0<=gy<self.h:return 'unknown'
-        p=self.pixels[gy*self.w+gx]/255;p=p if self.negate else 1-p
+        level=self.pixels[gy*self.w+gx];p=(level if self.negate else 255-level)/255
         return 'wall' if p>self.occupied else 'known' if p<self.free else 'unknown'
 
 

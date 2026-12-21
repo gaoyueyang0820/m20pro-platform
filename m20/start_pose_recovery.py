@@ -8,6 +8,7 @@ import heapq
 import math
 import time
 import numpy as np
+from m20.obstacle_geometry import precise_bounds
 from m20.robot_geometry import BODY_HALF_LENGTH, BODY_HALF_WIDTH, CLEARANCE_HALF_LENGTH, CLEARANCE_HALF_WIDTH, CLEARANCE_MARGIN
 
 
@@ -54,8 +55,8 @@ class _Geometry:
         self.res=float(scan.get('resolution',.2));self.floor=set(map(tuple,scan['measured_floor']))
         self.floor|=set(map(tuple,scan['floor']))
         self.obstacle_cells=set(map(tuple,scan['obstacles']))
-        b=np.asarray(scan.get('obstacle_bounds',[]),float).reshape(-1,4)
-        self.precise=len(b)==len(scan['obstacles']) and np.isfinite(b).all() and bool(np.all(b[:,2:]>=b[:,:2]))
+        b=precise_bounds(scan)
+        self.precise=b is not None
         if not self.precise:
             b=np.array([[(x-.5)*self.res,(y-.5)*self.res,(x+.5)*self.res,(y+.5)*self.res] for x,y in scan['obstacles']],float).reshape(-1,4)
             self.floor-=self.obstacle_cells

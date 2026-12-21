@@ -15,7 +15,10 @@ from m20.map_refinement import _publish_refinement
 class FusionRetryTests(unittest.TestCase):
     def test_map_switch_does_not_restart_a_new_vendor_localization_process(self):
         with tempfile.TemporaryDirectory() as temp:
-            maps=Path(temp)/'maps';(maps/'candidate').mkdir(parents=True)
+            maps=Path(temp)/'maps';candidate=maps/'candidate';candidate.mkdir(parents=True)
+            # A syntactically valid synthetic grid is required before drmap apply.
+            (candidate/'occ_grid.pgm').write_bytes(b'P5\n2 2\n255\n'+bytes([254])*4)
+            (candidate/'occ_grid.yaml').write_text('resolution: 0.1\norigin: [0, 0, 0]\n')
             data=Path(temp)/'runtime';data.mkdir()
             for started,expected_restarts in ((1200,0),(800,1)):
                 with self.subTest(started=started),patch('time.monotonic_ns',return_value=1_000_000), \
@@ -80,10 +83,14 @@ class FusionRetryTests(unittest.TestCase):
                 self.assertEqual((old,saved),(base,session))
                 output.mkdir()
                 return dict(report={},revision=2)
-            with patch('bridge.mapping_job.subprocess.run',side_effect=AssertionError('retry must not run drmap')),patch('m20.map_fusion.fuse_maps',side_effect=fuse):
+            # This synthetic capture is finished. Do not inspect a Linux
+            # runner's real SLAM processes when checking session ownership.
+            with patch('bridge.mapping_job.slam_processes',return_value={}), \
+                    patch('bridge.mapping_job.subprocess.run',side_effect=AssertionError('retry must not run drmap')), \
+                    patch('m20.map_fusion.fuse_maps',side_effect=fuse):
                 worker('stop_mapping',logs,context=prepared,expected_start_request_id=capture['request_id'])
             result=json.loads((logs/'stop_mapping.json').read_text())
-            self.assertEqual(result['fusion_status'],'candidate_created')
+            self.assertEqual(result.get('fusion_status'),'candidate_created',result)
             self.assertTrue((maps/result['result_maps'][0]).is_dir())
             self.assertEqual((maps/'active').resolve(),base.resolve())
             self.assertEqual((session/'full_cloud.pcd').read_bytes(),b'original scan')

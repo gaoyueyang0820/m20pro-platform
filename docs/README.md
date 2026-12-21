@@ -19,6 +19,8 @@
 - [协作开发](../CONTRIBUTING.md)
 - [功能状态](feature-status.md)
 - [验证说明](verification.md)
+- [2026-12-18 驾驶界面与操作流程复核](console-review-20261218.md)
+- [2026-12-16 修复与复核记录](review-fixes-20261216.md)
 - [来源与许可](sources.md)
 - [变更记录](../CHANGELOG.md)
 

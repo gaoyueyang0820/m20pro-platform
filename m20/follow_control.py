@@ -8,6 +8,7 @@ import math
 import time
 from collections import Counter
 import numpy as np
+from m20.obstacle_geometry import precise_bounds
 from m20.robot_geometry import BODY_HALF_LENGTH,BODY_HALF_WIDTH,CLEARANCE_HALF_LENGTH,CLEARANCE_HALF_WIDTH
 
 
@@ -22,9 +23,8 @@ def _direction(p):
 class _Surface:
     def __init__(self,scan):
         self.res=float(scan.get('resolution',.2));self.floor=set(map(tuple,scan['floor']))
-        cells=list(map(tuple,scan['obstacles']));bounds=np.asarray(scan.get('obstacle_bounds',[]),float).reshape(-1,4)
-        precise=scan.get('geometry_version')==2 and len(bounds)==len(cells) and np.isfinite(bounds).all() and bool(np.all(bounds[:,2:]>=bounds[:,:2]))
-        if precise:self.floor.update(map(tuple,scan.get('measured_floor',[])))
+        cells=list(map(tuple,scan['obstacles']));bounds=precise_bounds(scan)
+        if bounds is not None:self.floor.update(map(tuple,scan.get('measured_floor',[])))
         else:
             self.floor.difference_update(cells)
             bounds=np.array([[(x-.5)*self.res,(y-.5)*self.res,(x+.5)*self.res,(y+.5)*self.res] for x,y in cells],float).reshape(-1,4)
@@ -90,6 +90,7 @@ class FollowControl:
         self.hold=float(command_hold_s);self.gain=float(response_gain_bound)
         if not .05<=self.hold<=.3 or not 1<=self.gain<=3:raise ValueError('跟随预测参数超出范围')
         self.vision_sequence=None;self.vision_deadline=0.;self.scan_stamp=None;self.scan_deadline=0.;self.target_id=None
+        self.vision_generation=None
 
     def _result(self,axes,state,reason,code,now,deadline,diagnostic=None,candidates=None,trajectory=None):
         diagnostic=diagnostic or dict(missing=dict(count=0,cells=[],directions={},occlusion_possible_cells=[],person_association='unverified'),obstacles=dict(count=0,bounds=[]))
@@ -145,13 +146,19 @@ class FollowControl:
             if not vision.get('locked',False):return self._result(zero,'target_unavailable','人员锁定已失效，请沿用原流程重新点选目标','target_lock_lost',now,now)
             if not vision.get('fresh',False):return self._result(zero,'target_unavailable','等待新鲜人员识别帧，不延续旧动作','vision_expired',now,now)
             age=float(vision.get('age',math.inf));sequence=vision.get('sequence')
-            if not math.isfinite(age) or not 0<=age<=.65 or isinstance(sequence,bool) or not isinstance(sequence,(int,float)) or not math.isfinite(sequence):
+            if not math.isfinite(age) or not 0<=age<.65 or type(sequence) is not int or sequence<0:
                 return self._result(zero,'target_unavailable','人员识别帧已经过期或序号无效','vision_expired',now,now)
+            captured=float(vision.get('captured_monotonic',now-age))
+            if not math.isfinite(captured) or not captured<=now<captured+.65:
+                return self._result(zero,'target_unavailable','人员画面时效无效，请等待新帧','vision_expired',now,now)
+            if self.vision_sequence is not None and vision.get('generation')!=self.vision_generation:
+                return self._result(zero,'target_unavailable','识别来源已变化，请重新点选','target_changed',now,now)
+            self.vision_generation=vision.get('generation')
             target_id=vision.get('target_id')
             if self.target_id is not None and target_id!=self.target_id:return self._result(zero,'target_unavailable','锁定人员标识已变化，不自动切换目标','target_changed',now,now)
             if self.target_id is None:self.target_id=target_id
             if self.vision_sequence is not None and sequence<self.vision_sequence:return self._result(zero,'target_unavailable','收到旧人员识别帧，不恢复旧动作','vision_reordered',now,now)
-            candidate=now+.65-age
+            candidate=min(captured+.65,now+.65-age)
             self.vision_deadline=min(self.vision_deadline,candidate) if sequence==self.vision_sequence else candidate;self.vision_sequence=sequence
             if scan.get('protocol')!=1 and not scan.get('demo'):raise ValueError('雷达观测协议未核对')
             if scan.get('frame_id','base_link' if scan.get('demo') else None)!='base_link':raise ValueError('跟随雷达不是机身坐标，未发送动作')

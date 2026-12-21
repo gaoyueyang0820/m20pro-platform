@@ -12,6 +12,8 @@ import zipfile
 
 from m20.connection_manager import Connections,ROLES
 from m20.map_formats import Files,inspect_package,preview_pcd,identifier
+from m20.map_grid import decode_navigation_grid, grid_fingerprint, grid_parameters
+from m20.navigation_validation import validate_map_identity, NavigationEvidenceError
 from m20.operations import Operations
 from m20.platform_core import rpc,number,age_of
 from bridge.map_service import MapService
@@ -62,9 +64,9 @@ class Hub:
         active=self.demo_maps.maps/'active'
         if not active.exists():active.symlink_to(folder.name,target_is_directory=True)
 
-    def proxy(self,role,path,req=None,timeout=4):
+    def proxy(self,role,path,req=None,timeout=4,*,context=None):
         with self.app.lock:
-            context=getattr(self._operation_context,'value',None)
+            if context is None:context=getattr(self._operation_context,'value',None)
             if context is not None and not self.same_context(context):raise OperationCancelled('连接已变化，未向新连接发送旧操作')
             target=self.connections.value['targets'][role]
             if target.get('enabled'):
@@ -248,49 +250,98 @@ class Hub:
         self.files._meta_path(m['id']).write_text(json.dumps(m,ensure_ascii=False))
         return dict(ok=True,file=m,format=m['map_format'])
 
+    def map_fingerprint(self,map_):
+        """Identity of the selected version, independent of display name and IP."""
+        if not map_ or not map_.get('id'):raise ValueError('所选地图已不存在，请重新同步')
+        file=self.data/'maps'/(map_['id']+'.pgm')
+        if map_.get('demo') and map_['id']=='demo':file=self.demo_maps.maps/'demo-yard/occ_grid.pgm'
+        saved=map_.get('fingerprint')
+        if not file.is_file():
+            # Legacy duplicate cache rows can share the identity of an
+            # intact sibling. Never infer identity from name/size alone.
+            if saved:return saved
+            raise ValueError('缺少地图原始栅格和版本记录，请同步地图后重新核对路线')
+        dimensions=(map_['width'],map_['height']) if saved else None
+        fingerprint=grid_fingerprint(map_,file.read_bytes(),dimensions=dimensions)
+        if saved and saved!=fingerprint:raise ValueError('本地地图内容已变化，请重新同步并核对路线')
+        return fingerprint
+
+    def verify_navigation_map(self,map_,fingerprint=None,*,context=None):
+        """Read current active grid for every launch/resume, outside the app lock."""
+        with self.app.lock:
+            if context is None:context=self.context()
+            if not self.same_context(context):raise OperationCancelled('连接已变化，请重新核对地图')
+        if not context[0]:
+            library=self.remote_maps('/maps/list',context=context,timeout=3)
+            validate_map_identity(map_,library)
+        current=self.map_fingerprint(map_)
+        if fingerprint is not None and current!=fingerprint:
+            raise ValueError('路线保存后地图版本已变化，请重新核对并保存路线')
+        name=map_.get('robot_map_name');number=map_.get('grid_id',0)
+        if not context[0] or name and map_.get('demo'):
+            reply=self.remote_maps('/maps/grid',dict(name=name,grid_id=number),context=context,timeout=6)
+            grid=decode_navigation_grid(reply,name,number)
+            if not grid['active'] or current!=grid['fingerprint'] or grid_parameters(map_)!=grid_parameters(grid):
+                raise NavigationEvidenceError('活动地图或栅格内容已变化，请同步地图并重新核对路线',
+                    classification='map_identity_mismatch',reason_code='grid_version_mismatch',
+                    recommended_action='sync_active_map',selected_map=name,grid_id=number)
+            with self.app.lock:
+                if not self.same_context(context):raise OperationCancelled('核对栅格时连接已变化，请重新核对地图')
+                cached=next((m for m in self.app.maps() if m['id']==map_['id']),None)
+                if not cached or cached.get('fingerprint',current)!=current:
+                    raise ValueError('地图已变化，请重新选择地图')
+                ip=context[1].ip if context[1] else None
+                if not cached.get('verified_for_robot') or cached.get('robot_ip')!=ip or not cached.get('fingerprint'):
+                    for m in self.app.store.value['maps']:m['verified_for_robot']=False
+                    # Verification belongs to this connection. The next normal
+                    # workspace save can persist the cache metadata; don't add
+                    # disk I/O ahead of the navigation value reservation.
+                    cached.update(verified_for_robot=True,robot_ip=ip,fingerprint=current)
+        return dict(map_name=name,grid_id=number,fingerprint=current)
+
     def sync_map(self,req):
         context=getattr(self._operation_context,'value',None) or self.context()
         request=dict(req)
         source_id=request.pop('source_map_id',None)
-        grid=self.remote_maps('/maps/grid',request,context=context)
+        expected=request.pop('expected_grid_fingerprint',None)
+        reply=self.remote_maps('/maps/grid',request,context=context)
+        grid=decode_navigation_grid(reply,req.get('name'),req.get('grid_id',0))
+        fingerprint=grid['fingerprint']
+        if expected is not None and (expected!=fingerprint or not grid['active']):
+            raise ValueError('活动地图或栅格版本在启用期间发生变化，请重新核对活动地图')
         with self.app.lock:
             if not self.same_context(context):raise OperationCancelled('地图同步期间连接已变化，旧栅格未导入当前机器人')
-            if (req.get('name') not in [None,'active',grid.get('robot_map_name')]
-                    or req.get('grid_id',0)!=grid.get('grid_id',0)):
-                raise ValueError('返回地图或栅格与同步请求不一致，请重新同步')
             ip=self.app.link.ip if self.app.link else None
-            matches=[m for m in self.app.store.value['maps'] if m.get('robot_map_name')==grid['robot_map_name'] and
-                     m.get('grid_id',0)==grid.get('grid_id',0) and m.get('robot_ip')==ip]
+            matches=[]
+            for cached in self.app.store.value['maps']:
+                if (not self._cache_map_matches(cached,grid['robot_map_name'],context)
+                        or cached.get('grid_id',0)!=grid['grid_id']
+                        or cached.get('fingerprint',fingerprint)!=fingerprint):continue
+                try:identical=self.map_fingerprint(cached)==fingerprint
+                except (ValueError,OSError):identical=False
+                if identical:matches.append(cached)
             if source_id is not None:
-                self._check_navigation_map_source(source_id,grid)
-            result=self.app.import_map(grid,existing_id=source_id if source_id is not None else (matches[0]['id'] if matches else None))
+                source=next((m for m in self.app.maps() if m['id']==source_id),None)
+                if (self.app.demo or not source or source.get('demo') or not grid['active']
+                        or self.map_fingerprint(source)!=fingerprint):
+                    raise ValueError('当前活动地图的栅格或坐标系与已选地图不同，请显示当前地图后重新选点')
+            existing_id=source_id if source_id is not None else (matches[0]['id'] if matches else None)
+            result=self.app.import_map(grid,existing_id=existing_id)
             selected=result['map']
-            duplicate_ids={m['id'] for m in matches if m['id']!=selected['id'] and all(m.get(k)==selected.get(k) for k in ['origin','resolution','width','height'])}
+            duplicate_ids={m['id'] for m in matches if m['id']!=selected['id']}
             if source_id is not None:
                 result['matched_source_map_id']=source_id
                 duplicate_ids.clear()
-            if grid.get('active'):
+            if grid['active']:
                 for m in self.app.store.value['maps']:m['verified_for_robot']=False
-            selected.update(grid_id=grid.get('grid_id',0),verified_for_robot=grid.get('active',False),robot_ip=ip,demo=self.app.demo,archived=False)
+            selected.update(grid_id=grid['grid_id'],verified_for_robot=grid['active'],robot_ip=ip,
+                            demo=self.app.demo,archived=False,fingerprint=fingerprint,
+                            mapping_sha256=grid.get('mapping_sha256'))
             self.app.store.value['maps']=[m for m in self.app.store.value['maps'] if m['id'] not in duplicate_ids]
             for route in self.app.store.value['routes']:
                 if route['map_id'] in duplicate_ids:route['map_id']=selected['id']
             self.app.store.save()
             return result
-
-    def _check_navigation_map_source(self,source_id,grid):
-        """Reuse waypoint coordinates across addresses only for the identical active grid."""
-        source=next((m for m in self.app.maps() if m['id']==source_id),None)
-        error='当前活动地图的栅格或坐标系与已选地图不同，请显示当前地图后重新选点'
-        if (self.app.demo or not source or source.get('demo') or grid.get('active') is not True
-                or source.get('robot_map_name')!=grid.get('robot_map_name')
-                or any(source.get(key,default)!=grid.get(key,default) for key,default in
-                       (('grid_id',0),('origin',None),('resolution',None),('negate',0),
-                        ('free_thresh',.196),('occupied_thresh',.65)))):
-            raise ValueError(error)
-        cached=self.data/'maps'/(source['id']+'.pgm')
-        if not cached.is_file() or cached.read_bytes()!=base64.b64decode(grid['pgm'],validate=True):
-            raise ValueError(error)
 
     def _map_routes(self,name):
         """Saved definitions are not running jobs; retain data before hard loss."""
@@ -506,6 +557,11 @@ class Hub:
         if path=='/api/tasks/collectors':
             from m20.task_collectors import collector_catalog
             return dict(ok=True, collectors=collector_catalog())
+        if path=='/api/tasks/collections':
+            with self.app.lock:
+                identity=None if self.app.demo or not self.app.link else self.app.resident_navigation.robot_identity()
+            return self.app.collection_index.page(limit=int(query.get('limit',['50'])[0]),
+                                                  offset=int(query.get('offset',['0'])[0]),robot_identity=identity)
         if path=='/api/tasks/collection':
             return self.app.resident_navigation.collection_page(query.get('run_id',[None])[0],
                                                                  int(query.get('offset',['0'])[0]))
@@ -562,6 +618,31 @@ class Hub:
         if path=='/api/sdk/policy/status':
             return dict(ok=True,policy=self.demo_policy,demo=True) if self.app.demo else self.proxy('sdk','/policy/status',timeout=8)
         return None
+
+    def _sdk_velocity(self,req):
+        # Snapshot destination and command order together. No network under
+        # the application lock. The agent also checks order at the final write.
+        with self.app.lock:
+            values=[number(req.get(k,0),-limit,limit)
+                    for k,limit in [('forward',.7),('side',.5),('yaw',.7)]]
+            self.app.velocity_order.accept(req,stream='sdk',instance=self.app.instance_id,
+                                           generation=self.app._plan_generation)
+            if any(values):
+                if self.sdk_mode.get('state')!='sdk':raise ValueError('请先完成 SDK 模式确认')
+                if self.busy or self.app.estopped:raise ValueError('当前无法使用 SDK 速度控制')
+                if self.app.sdk.get('armed') or self.app.nav['status'] in ('running','cancelling'):
+                    raise ValueError('请先停止关节控制或导航')
+                self.app.live_ready()
+            if self.app.demo:
+                if any(values) and (not self.demo_policy['vendor_running'] or self.demo_policy['current_state_id']!=6):
+                    raise ValueError('请先进入 SDK 策略控制')
+                self.app.velocity=values
+                self.app.velocity_at=time.time()
+                self.app.velocity_deadline=time.monotonic()+.25 if any(values) else None
+                return dict(ok=True,delivery='simulated',message='SDK 演示操作完成')
+            target=self.connections.value['targets']['sdk']
+            base,token=self.connections.endpoint('sdk') if target.get('enabled') else (self.app.config.get('sdk'),self.app.bridge_token)
+        return rpc(base,'/policy/velocity',req,timeout=2,token=token)
 
     def post(self,path,req):
         if path=='/api/iot/settings':
@@ -881,11 +962,17 @@ class Hub:
             def apply(progress):
                 previous_library=self.remote_maps('/maps/list',context=context)
                 previous=previous_library.get('active')
-                target=req.get('name')
+                target=req.get('name');number=req.get('grid_id',0)
+                progress(.1,'正在核对目标地图与导航栅格')
+                candidate=self.remote_maps('/maps/grid',dict(name=target,grid_id=number),context=context)
+                checked=decode_navigation_grid(candidate,target,number)
+                if checked.get('grid_activation_protocol')!=1:
+                    raise ValueError('当前地图服务无法在切换时核对栅格版本，请先更新 NOS 地图服务')
+                fingerprint=checked['fingerprint']
                 try:proof=self.remote_maps('/maps/activation-context',dict(name=target),context=context)
                 except ValueError:proof={}
                 seed=self._activation_pose(context,localization_generation,previous)
-                record=dict(state='preparing',requested_map=target,previous_map=previous,
+                record=dict(state='preparing',requested_map=target,previous_map=previous,grid_id=number,fingerprint=fingerprint,
                             robot=context[1].ip if context[1] else None,created=time.time(),prior_pose=seed,coordinate_evidence=proof)
                 with self.app.lock:
                     if not self.same_context(context):raise OperationCancelled('地图启用连接已变化，未向新连接提交操作')
@@ -893,13 +980,26 @@ class Hub:
                     self._save_activation(record)
                     for m in self.app.store.value['maps']:m['verified_for_robot']=False
                     self.app.store.save()
-                payload=dict(req,expected_active=previous)
+                payload=dict(req,expected_active=previous,expected_grid_fingerprint=fingerprint)
                 if proof.get('protocol')==1:payload['expected_project_sha256']=proof['project_sha256']
                 result=self.remote_maps('/maps/apply',payload,context=context)
                 progress(.75,'活动地图已切换，正在同步导航栅格')
-                try:synced=self.sync_map(dict(name=req.get('name'),grid_id=req.get('grid_id',0)))
-                except ValueError as exc:raise ValueError('活动地图已切换，但导航栅格同步未完成：'+str(exc)+'。请点击“同步用于导航”重试')
-                if not synced['map']['verified_for_robot']:raise ValueError('活动地图在同步期间发生变化，请重新核对')
+                try:
+                    synced=self.sync_map(dict(name=target,grid_id=number,expected_grid_fingerprint=fingerprint))
+                    if not synced['map']['verified_for_robot']:raise ValueError('活动地图在同步期间发生变化，请重新核对')
+                except OperationCancelled:raise
+                except (ValueError,OSError) as exc:
+                    try:active=self.remote_maps('/maps/list',context=context,timeout=3).get('active')
+                    except OperationCancelled:raise
+                    except (ValueError,OSError):active=None
+                    state='当前活动地图为 '+active if active else '地图切换已提交，活动地图待核对'
+                    message='%s，导航栅格尚未就绪：%s。请核对活动图并点击“同步用于导航”'%(state,exc)
+                    with self.app.lock:
+                        if not self.same_context(context):raise OperationCancelled('连接已变化，请重新核对活动地图')
+                        record.update(state='sync_pending',applied=True,active=active,navigation_ready=False,message=message,finished=time.time())
+                        self._save_activation(record)
+                    return dict(result,applied=True,active=active,navigation_ready=False,sync_pending=True,
+                                cleanup=dict(ok=False,retained=True),message=message)
                 try:
                     localization=self._restore_activation_localization(target,previous,proof,result,seed,context,localization_generation,progress)
                 except (ValueError,OperationCancelled) as exc:
@@ -932,7 +1032,7 @@ class Hub:
                                 if self._cache_map_matches(cached,previous,context):cached.update(verified_for_robot=False,archived=True)
                             self.app.store.save()
                 message='地图已启用，定位已就绪' if ready else '地图已启用，定位尚未就绪：'+localization.get('message','等待定位反馈')
-                return dict(result,map=synced['map'],navigation_ready=ready,localization=localization,message=message)
+                return dict(result,applied=True,active=target,map=synced['map'],navigation_ready=ready,localization=localization,message=message)
             return self.mutate('map-apply',apply)
         if path=='/api/maps/library/sync':
             return self.sync_map(req)
@@ -942,7 +1042,7 @@ class Hub:
             if action in ['mapping','stop_mapping']:
                 return self.post('/api/maps/library/build',dict(action='start' if action=='mapping' else 'stop',name=req.get('name','m20-map')))
             if action=='pack':return self.post('/api/maps/package/export',dict(name='active'))
-            if action=='apply':return self.post('/api/maps/library/apply',dict(name=req.get('name')))
+            if action=='apply':return self.post('/api/maps/library/apply',dict(name=req.get('name'),grid_id=req.get('grid_id',0)))
             raise ValueError('NOS 操作无效')
         if path=='/api/maps/library/build':
             if req.get('action')=='start':return self.post('/api/maps/start-here',req)
@@ -970,7 +1070,8 @@ class Hub:
         if path.startswith('/api/sdk/policy/'):
             operation=path.rsplit('/',1)[-1]
             if operation not in ['start','stop','state','velocity','build','prepare','direct-stop']:raise ValueError('SDK 软件操作无效')
-            if operation in ['start','state','velocity'] and (self.busy or self.app.sdk.get('armed') or self.app.nav['status'] in ['running','cancelling']):
+            if operation=='velocity':return self._sdk_velocity(req)
+            if operation in ['start','state'] and (self.busy or self.app.sdk.get('armed') or self.app.nav['status'] in ['running','cancelling']):
                 raise ValueError('请先结束后台操作、关节控制或导航任务')
             if operation not in ['stop','direct-stop','build','prepare'] and self.sdk_mode.get('state')!='sdk':
                 raise ValueError('请先完成 SDK 模式确认')
@@ -983,10 +1084,6 @@ class Hub:
                     if state not in ids:raise ValueError('SDK 状态无效')
                     if not p['vendor_running']:raise ValueError('请先启动演示 SDK 程序')
                     p.update(current_state=state,current_state_id=ids[state])
-                if operation=='velocity':
-                    v=[number(req.get(k,0),-v,v) for k,v in [('forward',.7),('side',.5),('yaw',.7)]]
-                    if any(v) and (not p['vendor_running'] or p['current_state_id']!=6):raise ValueError('请先进入 SDK 策略控制')
-                    self.app.velocity=v;self.app.velocity_at=time.time()
                 return dict(ok=True,delivery='simulated',message='SDK 演示操作完成')
             if operation=='build':
                 def build_sdk(progress):

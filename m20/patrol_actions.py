@@ -402,12 +402,23 @@ class StationActions:
         capture = self.open_camera(camera, guard)
         try:
             counts = []
+            faults = None
             for _ in range(3):
                 guard()
                 ok, frame = capture.read()
                 if not ok or frame is None:
                     raise ValueError('航点相机画面中断')
-                counts.append(self.count_people(frame))
+                quality = getattr(capture, 'last_quality', None)
+                if quality is None:
+                    raise ValueError('相机解码器缺少逐帧质量信息，仅可预览，请检查 FFmpeg')
+                if not quality.usable or faults is not None and quality.faults != faults:
+                    raise ValueError('航点相机视频出现解码异常，请等待完整画面后重新统计')
+                faults = quality.faults
+                captured = capture.last_frame_mono
+                people = self.count_people(frame)
+                if not 0 <= time.monotonic() - captured < 1.:
+                    raise ValueError('航点识别画面已过期，请重新统计')
+                counts.append(people)
             guard()
             return counts
         finally:

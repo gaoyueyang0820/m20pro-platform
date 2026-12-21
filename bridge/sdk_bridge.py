@@ -5,15 +5,13 @@ This Python adapter is not a certified real-time controller. Hardware validation
 on a supported firmware and a suspended rig is required before operational use.
 """
 import argparse
-import copy
 import json
-import math
 import sys
 import threading
 import time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from m20.platform_core import JOINTS, integer, number
+from m20.platform_core import JOINTS, number
 from bridge.http_agent import serve
 
 
@@ -32,8 +30,8 @@ class JointController:
             if j['minimum']>=j['maximum']: raise ValueError('关节限位无效')
         self.cal=rows
         self.lock=threading.RLock()
-        self.rx=0.
-        self.imu_rx=0.
+        self.rx=None
+        self.imu_rx=None
         self.last_stamp=None
         self.last_imu_stamp=None
         self.joints=[]
@@ -45,65 +43,108 @@ class JointController:
         self.damping=False
         self.publisher_conflict=False
 
+    def _invalidate_feedback(self):
+        # Keep both high-water marks across arm/stop. A clock reset to an
+        # older epoch needs a new bridge connection, not a replayed packet.
+        self.rx=self.imu_rx=None
+        if self.armed:self.stop()
+
+    def _accept_stamp(self,stamp,previous):
+        # Only unstamped local adapters can start without a source clock.
+        if stamp is None:return previous is None
+        if (not isinstance(stamp,(tuple,list)) or len(stamp)!=2
+                or any(type(value) is not int for value in stamp)
+                or stamp[0]<0 or not 0<=stamp[1]<1_000_000_000 or not any(stamp)):
+            self._invalidate_feedback()
+            return False
+        if previous is not None and tuple(stamp)<previous:
+            self._invalidate_feedback()
+            return False
+        return previous is None or tuple(stamp)>previous
+
     def feedback(self,raw,stamp=None):
-        if len(raw)!=16: return
-        if stamp is not None and not any(stamp):return
-        values=[]
-        try:
-            for i,r in enumerate(raw):
-                c=self.cal[i]
-                values.append(dict(position=number(r.position,-1000,1000)*c['direction']+c['offset_rad'],
-                                   velocity=number(r.velocity,-100,100)*c['direction'],
-                                   torque=number(r.torque,-200,200)*c['direction'],
-                                   temperature=number(r.motion_temp,-40,150),
-                                   driver_temperature=number(r.driver_temp,-40,150),
-                                   status_word=int(r.status_word),fresh=True))
-        except ValueError:
-            with self.lock: self.armed=False;self.damping=True;self.session=None
-            return
         with self.lock:
+            if not self._accept_stamp(stamp,self.last_stamp):return
+            if self.armed:self._expire(time.monotonic())
+            values=[]
+            try:
+                if len(raw)!=16:raise ValueError('关节反馈数量错误')
+                for i,r in enumerate(raw):
+                    c=self.cal[i]
+                    values.append(dict(position=number(r.position,-1000,1000)*c['direction']+c['offset_rad'],
+                                       velocity=number(r.velocity,-100,100)*c['direction'],
+                                       torque=number(r.torque,-200,200)*c['direction'],
+                                       temperature=number(r.motion_temp,-40,150),
+                                       driver_temperature=number(r.driver_temp,-40,150),
+                                       status_word=int(r.status_word),fresh=True))
+            except (AttributeError,ValueError,TypeError,OverflowError):
+                self._invalidate_feedback()
+                return
             self.joints=values
-            if stamp is None or stamp!=self.last_stamp:
-                self.rx=time.monotonic();self.last_stamp=stamp
+            self.rx=time.monotonic()
+            self.last_stamp=tuple(stamp) if stamp is not None else None
 
     def imu_feedback(self,data,stamp=None):
-        try:
-            for key in ['roll','pitch','yaw','acc_x','acc_y','acc_z','omega_x','omega_y','omega_z']:
-                number(getattr(data,key),-1e5,1e5)
-        except (ValueError,AttributeError):
-            self.stop();return
-        if stamp is not None and not any(stamp):return
         with self.lock:
-            if stamp is None or stamp!=self.last_imu_stamp:self.imu_rx=time.monotonic();self.last_imu_stamp=stamp
+            if not self._accept_stamp(stamp,self.last_imu_stamp):return
+            if self.armed:self._expire(time.monotonic())
+            try:
+                for key in ['roll','pitch','yaw','acc_x','acc_y','acc_z','omega_x','omega_y','omega_z']:
+                    number(getattr(data,key),-1e5,1e5)
+            except (ValueError,AttributeError,TypeError,OverflowError):
+                self._invalidate_feedback()
+                return
+            self.imu_rx=time.monotonic()
+            self.last_imu_stamp=tuple(stamp) if stamp is not None else None
 
-    def healthy(self):
-        return (len(self.joints)==16 and all(j['status_word']==1 and j['temperature']<=100 for j in self.joints)
-                and time.monotonic()-self.rx<.15 and time.monotonic()-self.imu_rx<.15)
+    @staticmethod
+    def _fresh(received,now):
+        return received is not None and 0<=now-received<.15
+
+    def healthy(self,now=None):
+        with self.lock:
+            now=time.monotonic() if now is None else now
+            return (len(self.joints)==16 and all(j['status_word']==1 and j['temperature']<=100 for j in self.joints)
+                    and self._fresh(self.rx,now) and self._fresh(self.imu_rx,now))
+
+    def _expire(self,now):
+        if self.armed and (not 0<=now-self.lease<.5 or self.publisher_conflict or not self.healthy(now)):
+            self.stop()
+        if self.trajectory and now>=self.trajectory['deadline']:
+            # Hold final leg positions while leased. No wheel target survives
+            # the motion, even when the operator keeps renewing.
+            self.target=self.trajectory['target']
+            self.trajectory=None
 
     def stop(self):
         with self.lock:
-            self.armed=False;self.session=None;self.trajectory=None;self.damping=True
+            self.armed=False;self.session=None;self.trajectory=None;self.target=None;self.damping=True
         return dict(ok=True,message='本地驱动转阻尼，未复位驱动器错误')
 
     def status(self):
         with self.lock:
+            now=time.monotonic()
+            self._expire(now)
+            fresh=self._fresh(self.rx,now)
             return dict(ok=True,connected=True,backend='hardware',calibration_verified=True,
-                        fresh=time.monotonic()-self.rx<.15,imu_fresh=time.monotonic()-self.imu_rx<.15,
-                        healthy=self.healthy(),armed=self.armed,damping=self.damping,
-                        publisher_conflict=self.publisher_conflict,joints=copy.deepcopy(self.joints),
-                        feedback_age=round(time.monotonic()-self.rx,3) if self.rx else None)
+                        fresh=fresh,imu_fresh=self._fresh(self.imu_rx,now),
+                        healthy=self.healthy(now),armed=self.armed,damping=self.damping,
+                        publisher_conflict=self.publisher_conflict,joints=[dict(j,fresh=fresh) for j in self.joints],
+                        feedback_age=round(now-self.rx,3) if self.rx is not None else None)
 
     def dispatch(self,path,req):
         with self.lock:
             if path=='/status' and req is None: return self.status()
             if req is None: raise ValueError('接口不存在')
             if path=='/stop': return self.stop()
+            now=time.monotonic()
+            self._expire(now)
             if path=='/arm':
                 if self.publisher_conflict: raise ValueError('检测到其他 /JOINTS_CMD 发布者，拒绝争抢控制权')
                 if self.armed: raise ValueError('已有 SDK 控制会话，请先结束原会话')
                 if not req.get('rig_confirmed'): raise ValueError('需确认吊架工况')
-                if len(self.joints)!=16 or time.monotonic()-self.rx>=.15: raise ValueError('16 关节反馈缺失或过期')
-                if not self.healthy():raise ValueError('关节驱动状态、温度或 IMU 反馈不满足开启条件')
+                if len(self.joints)!=16 or not self._fresh(self.rx,now): raise ValueError('16 关节反馈缺失或过期')
+                if not self.healthy(now):raise ValueError('关节驱动状态、温度或 IMU 反馈不满足开启条件')
                 session=req.get('session')
                 if not isinstance(session,str) or not 20<=len(session)<=100: raise ValueError('无效控制会话')
                 for i,j in enumerate(self.joints):
@@ -112,10 +153,9 @@ class JointController:
                 self.target=[j['position'] for j in self.joints];self.trajectory=None
                 return self.status()
             if not self.armed or req.get('session')!=self.session: raise ValueError('控制会话已过期')
-            if time.monotonic()-self.rx>=.15: self.stop();raise ValueError('关节反馈过期，已转阻尼')
-            if self.publisher_conflict: self.stop();raise ValueError('出现第二控制器，已转阻尼')
-            self.lease=time.monotonic()
-            if path=='/lease': return dict(ok=True)
+            if path=='/lease':
+                self.lease=now
+                return dict(ok=True)
             if path=='/trajectory':
                 poses=req.get('positions',[]);wheels=req.get('wheels',[])
                 if len(poses)!=16 or len(wheels)!=4: raise ValueError('目标维度必须为 16 关节、4 轮速')
@@ -128,14 +168,15 @@ class JointController:
                     delta=abs(target[i]-origin[i])
                     if delta>.8 or delta*1.5/duration>.5: raise ValueError('目标步长或插值峰值速度过大，请减小幅度或增加时长')
                 wheels=[number(w,-2,2) for w in wheels]
-                self.trajectory=dict(origin=origin,target=target,wheels=wheels,start=time.monotonic(),duration=duration)
+                self.lease=now
+                self.trajectory=dict(origin=origin,target=target,wheels=wheels,start=now,duration=duration,deadline=now+duration)
                 return dict(ok=True)
             raise ValueError('接口不存在')
 
     def command(self,now=None):
         with self.lock:
             now=time.monotonic() if now is None else now
-            if self.armed and (now-self.lease>.5 or now-self.rx>.15 or self.publisher_conflict or not self.healthy()): self.stop()
+            self._expire(now)
             if not self.armed and not self.damping: return None
             # Never compete with a newly discovered controller: stop publishing.
             if self.publisher_conflict: return None

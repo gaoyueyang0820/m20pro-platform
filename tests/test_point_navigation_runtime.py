@@ -64,14 +64,22 @@ class PointNavigationRuntimeTests(unittest.TestCase):
         a.link.put(1002,4,dict(MotionStatus=dict(zip(['LinearX','LinearY','OmegaZ'],velocity))))
         a.link.put(1007,2,dict(Location=0,Confidence=.99,PosX=x,PosY=y,Yaw=yaw));a.pose=dict(Location=0,Confidence=.99,PosX=x,PosY=y,Yaw=yaw)
         a.link.put(1007,1,dict(Value=0,Status=0,ErrorCode=0))
-    def setup_live(self):
-        a=self.app;grid=np.full((100,120),254,np.uint8);grid[:2]=0;grid[-2:]=0;grid[:,:2]=0;grid[:,-2:]=0
+    def setup_live(self,grid=None):
+        a=self.app
+        if grid is None:
+            grid=np.full((100,120),254,np.uint8);grid[:2]=0;grid[-2:]=0;grid[:,:2]=0;grid[:,-2:]=0
+        self.assertEqual(grid.shape,(100,120))
         raw=b'P5\n120 100\n255\n'+grid.tobytes()
-        map_=a.import_map(dict(name='runtime-test',pgm=base64.b64encode(raw).decode(),resolution=.1,origin=[0,0,0]))['map']
-        map_.update(robot_map_name='runtime-test',verified_for_robot=True,robot_ip='127.0.0.1')
         a.demo=False;a.link=RecordedLink();self.ready();a.hub.sdk_mode=dict(state='normal')
+        map_=a.import_map(dict(name='runtime-test',robot_map_name='runtime-test',
+                                pgm=base64.b64encode(raw).decode(),resolution=.1,origin=[0,0,0]))['map']
+        map_.update(verified_for_robot=True,robot_ip='127.0.0.1')
         a.proxy=lambda *args,**kwargs:dict(active='runtime-test',maps=[dict(name='runtime-test',grids=[0])],phase='idle',in_progress=False)
-        a.hub.remote_maps=lambda *args,**kwargs:dict(active='runtime-test',maps=[dict(name='runtime-test',grids=[0])],phase='idle',in_progress=False)
+        def remote(path,*args,**kwargs):
+            if path=='/maps/grid':
+                return dict(map_,active=True,grid_id=0,pgm=base64.b64encode(raw).decode())
+            return dict(active='runtime-test',maps=[dict(name='runtime-test',grids=[0])],phase='idle',in_progress=False)
+        a.hub.remote_maps=remote
         self.map=map_;self.scans=0
         def scan(mapping=False,**kwargs):
             self.scans+=1
@@ -98,7 +106,14 @@ class PointNavigationRuntimeTests(unittest.TestCase):
         with replay_clock() as advance:
             a=self.setup_live();workers=DeferredWorkers();result=self.start(workers)
             self.assertEqual(result['execution'],'platform_trajectory');self.assertEqual(a.nav['phase'],'preparing')
-            with patch.object(runtime,'TrajectoryFollower',self.follower([('tracking',[.35,0,0]),('arrived',[0,0,0])])):
+            # The synthetic controller cannot announce arrival six metres
+            # from the requested goal. Pair it with a matching second scan.
+            reader=a.autonomy.scan_now
+            def arrival(*args,**kwargs):
+                if any(any(r['v']) for r in a.link.velocities):self.ready(x=8.05)
+                return reader(*args,**kwargs)
+            with patch.object(a.autonomy,'scan_now',side_effect=arrival), \
+                 patch.object(runtime,'TrajectoryFollower',self.follower([('tracking',[.35,0,0]),('arrived',[0,0,0])])):
                 workers.run()
             self.assertTrue(any(v['v']==[.35,0,0] and v['valid_until'] for v in a.link.velocities))
             self.assertEqual(a.nav['status'],'cancelling',a.nav)
@@ -107,6 +122,16 @@ class PointNavigationRuntimeTests(unittest.TestCase):
             self.assertFalse(any(p.get('type')==1003 for p in a.link.sent))
             advance(.01);self.ready(x=8.05);a.tick(.01)
             self.assertEqual(a.nav['status'],'completed',a.nav);self.assertTrue(a.nav['history_saved'])
+
+    def test_controller_arrival_without_matching_position_does_not_finish_route(self):
+        with replay_clock() as advance:
+            a=self.setup_live();workers=DeferredWorkers();self.start(workers)
+            with patch.object(runtime,'TrajectoryFollower',self.follower([('arrived',[0,0,0])])):
+                workers.run()
+            self.assertEqual(a.point_navigation.after_stop,'paused')
+            self.assertEqual(a.nav['waypoint_reports'][0]['status'],'out_of_tolerance')
+            self.assertEqual(a.nav['completed'],0)
+            self.assertFalse(any(any(v['v']) for v in a.link.velocities))
 
     def test_cancel_before_preparation_does_not_late_start_or_drive(self):
         a=self.setup_live();workers=DeferredWorkers();self.start(workers)

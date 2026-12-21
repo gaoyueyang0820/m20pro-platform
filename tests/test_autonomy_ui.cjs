@@ -21,6 +21,17 @@ function fixture(){
  return {c,nodes,calls,listeners,intervals,change:id=>{for(const fn of listeners.change||[])fn({target:{id}});}};
 }
 const tick=()=>new Promise(setImmediate);
+test('stale or retired camera frames cannot start following even if a selection arrives late',async()=>{
+ const f=fixture();f.c.connectionKey=()=>f.c.S.connection_generation||1;f.c.robotReporting=()=>true;f.c.deviceRequirement=()=>null;
+ const target={dataset:{autoPerson:'0',sequence:'7'}};
+ vm.runInContext("autoTab='follow';autoVision={fresh:true,image:'fixture',scope:1,expires:performance.now()+600,sequence:7,detections:[{}]}",f.c);
+ await f.c.autoChoose({dataset:{autoPerson:'0',sequence:'6'}});
+ f.c.S.connection_generation=2;await f.c.autoChoose(target);
+ f.c.S.connection_generation=1;vm.runInContext("autoVision.expires=performance.now()-1",f.c);await f.c.autoChoose(target);
+ assert.equal(f.calls.length,0);
+ vm.runInContext("autoVision.expires=performance.now()+600",f.c);await f.c.autoChoose(target);
+ assert.deepEqual(f.calls.map(r=>r.path),['/api/autonomy/start']);assert.equal(f.calls[0].data.sequence,7);
+});
 function apiFixture(f,responder){f.c.api=async(path,data,quiet,options)=>{f.calls.push({path,data,options});return responder(path,data,options);};}
 function localizationResult(status='completed'){return {jobs:{status,message:'定位已收敛',result:{localized:true}}};}
 

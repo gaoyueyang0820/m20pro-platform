@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """SDK supervisor: read-only startup, vendor ROS2 control and exclusive joint debug."""
 import argparse
-import copy
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -14,6 +14,7 @@ import time
 import tempfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from m20.platform_core import JOINTS,number,rpc
+from m20.velocity_order import VelocityOrder
 from bridge.http_agent import serve
 
 SDK_SOURCE='https://github.com/DeepRoboticsLab/sdk_deploy.git'
@@ -42,12 +43,17 @@ class RosPolicy:
         rclpy.init();self.node=Node('m20_platform_policy_client')
         self.states=self.node.create_publisher(String,'/rl_deploy/command_state',10)
         self.velocities=self.node.create_publisher(Twist,'/rl_deploy/cmd_vel',10)
-        self.state={};self.rx=0.;self.velocity=[0.,0.,0.];self.until=0.;self.pending_zero=False;self.lock=threading.RLock()
+        self.state={};self.rx=None;self.velocity=[0.,0.,0.];self.until=0.;self.pending_zero=False;self.lock=threading.RLock()
+        self.last_header=None;self.last_joint=0.;self.last_imu=0.
         self.node.create_subscription(RobotStatus,'/rl_deploy/status',self.feedback,10)
         self.node.create_timer(.02,self.tick)
         threading.Thread(target=lambda:rclpy.spin(self.node),daemon=True).start()
 
     def feedback(self,msg):
+        stamp=msg.header.stamp
+        header=(stamp.sec,stamp.nanosec)
+        if (type(header[0]) is not int or type(header[1]) is not int or header[0]<0
+                or not 0<=header[1]<1_000_000_000 or not any(header)):return
         names=list(msg.joints.name);rows=[]
         for joint in JOINTS:
             if joint['name'] not in names:return
@@ -56,14 +62,37 @@ class RosPolicy:
                                  torque=number(msg.joints.effort[i]) if i<len(msg.joints.effort) else None,fresh=bool(msg.telemetry_fresh)))
             except (ValueError,IndexError):return
         with self.lock:
+            if self.last_header is not None and header<=self.last_header:
+                if header<self.last_header:
+                    self.rx=None
+                    self.stop_velocity()
+                return
+            # RobotStatus also carries separate source clocks. The vendor's
+            # telemetry flag alone checks for change, not increasing stamps.
+            # Keep a fresh state/idle report even when telemetry is unusable.
+            self.last_header=header
+            joint,imu=msg.joint_stamp,msg.imu_stamp
+            joint_new=math.isfinite(joint) and joint>self.last_joint
+            imu_new=math.isfinite(imu) and imu>self.last_imu
+            if joint_new:self.last_joint=joint
+            if imu_new:self.last_imu=imu
+            telemetry=bool(msg.telemetry_fresh and joint_new and imu_new)
+            if not telemetry:
+                rows=[dict(row,fresh=False) for row in self.state.get('joints',[])]
+            if not telemetry or msg.safety_mode or msg.current_state_id!=6 or msg.command_source!='ros2':
+                if any(self.velocity):self.stop_velocity()
             self.rx=time.monotonic()
             self.state=dict(current_state=msg.current_state,current_state_id=msg.current_state_id,
                             requested_state=msg.requested_state,source=msg.command_source,safety_mode=msg.safety_mode,
-                            telemetry_fresh=bool(msg.telemetry_fresh),joints=rows,
+                            telemetry_fresh=telemetry,joints=rows,
                             command_timed_out=msg.command_timed_out,rejected_commands=msg.rejected_commands)
 
     def status(self):
-        with self.lock:return dict(self.state,fresh=time.monotonic()-self.rx<.5,connected=bool(self.rx))
+        with self.lock:
+            age=time.monotonic()-self.rx if self.rx is not None else float('inf')
+            telemetry=bool(self.state.get('telemetry_fresh') and 0<=age<.25)
+            return dict(self.state,fresh=0<=age<.5,connected=self.rx is not None,
+                        telemetry_fresh=telemetry,joints=[dict(j,fresh=telemetry) for j in self.state.get('joints',[])])
 
     def state_command(self,name):
         if name not in ['stand','rl_control','lie_down','damping']:raise ValueError('SDK 状态指令无效')
@@ -75,10 +104,13 @@ class RosPolicy:
 
     def set_velocity(self,req):
         v=[number(req.get(k,0),-limit,limit) for k,limit in [('forward',.7),('side',.5),('yaw',.7)]]
-        status=self.status()
-        if any(v) and (not status['fresh'] or not status.get('telemetry_fresh') or status.get('source')!='ros2' or status.get('current_state_id')!=6 or status.get('safety_mode')):
-            raise ValueError('SDK 未处于新鲜、无安全异常的策略控制状态')
-        with self.lock:self.velocity=v;self.until=time.monotonic()+.25;self.pending_zero=True
+        with self.lock:
+            status=self.status()
+            if any(v) and (not status['fresh'] or not status.get('telemetry_fresh') or status.get('source')!='ros2' or status.get('current_state_id')!=6 or status.get('safety_mode')):
+                raise ValueError('SDK 未处于新鲜、无安全异常的策略控制状态')
+            if not hasattr(self,'velocity_order'):self.velocity_order=VelocityOrder()
+            self.velocity_order.accept(req,stream='sdk')
+            self.velocity=v;self.until=time.monotonic()+.25;self.pending_zero=True
         return dict(ok=True)
 
     def stop_velocity(self):
@@ -86,8 +118,10 @@ class RosPolicy:
 
     def tick(self):
         with self.lock:
-            fresh=time.monotonic()-self.rx<.5
-            v=self.velocity if time.monotonic()<self.until and fresh else [0.,0.,0.]
+            now=time.monotonic()
+            fresh=(self.rx is not None and 0<=now-self.rx<.25 and self.state.get('telemetry_fresh')
+                   and self.state.get('current_state_id')==6 and self.state.get('source')=='ros2' and not self.state.get('safety_mode'))
+            v=self.velocity if now<self.until and fresh else [0.,0.,0.]
             if not any(v) and not self.pending_zero:return
             msg=self.Twist();msg.linear.x=v[0];msg.linear.y=v[1];msg.angular.z=v[2]
             self.velocities.publish(msg)
@@ -180,10 +214,11 @@ class SDKAgent:
     def stop(self):
         # Cancel a connection still waiting for DDS discovery before it can
         # attach or start a controller after the operator has pressed stop.
-        with self.lock:self.control_generation+=1
-        if self.worker_alive():
-            try:self.worker_rpc('/stop',{})
-            except ValueError:pass
+        with self.lock:
+            self.control_generation+=1
+            if self.worker_alive():
+                try:self.worker_rpc('/stop',{})
+                except ValueError:pass
         if self.policy:
             self.policy.stop_velocity()
             try:self.policy.state_command('damping')
@@ -290,19 +325,20 @@ class SDKAgent:
                 # bypass an unidentified controller just because waiting ended.
                 return self.dispatch('/policy/start',req)
         if path=='/policy/start':
-            if not req.get('mode_confirmed'):raise ValueError('请先确认已通过手柄进入授权的 SDK 模式')
-            if self.worker_alive():raise ValueError('单关节调试正在运行，请先停止关节调试')
-            if self.vendor_alive():return dict(ok=True,message='SDK 策略进程已启动')
-            env=self.environment_status()
-            if not env['ready']:raise ValueError(env['message']+'；请点击“准备 SDK 环境”')
-            ros=self.ros()
-            if ros.node.count_publishers('/JOINTS_CMD'):
-                raise ValueError('检测到已有 JOINTS_CMD 发布者，请先检查并结束已有控制器')
-            if not (self.workspace/'install/setup.bash').is_file():raise ValueError('SDK 工作区尚未编译')
-            with (self.data/'sdk-policy.log').open('a') as log:
-                self.vendor=subprocess.Popen(['ros2','run','m20_sdk_deploy','rl_deploy'],cwd=self.workspace,
-                                              stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-            return dict(ok=True,message='SDK 策略进程已请求启动，等待状态回报')
+            with self.lock:
+                if not req.get('mode_confirmed'):raise ValueError('请先确认已通过手柄进入授权的 SDK 模式')
+                if self.worker_alive():raise ValueError('单关节调试正在运行，请先停止关节调试')
+                if self.vendor_alive():return dict(ok=True,message='SDK 策略进程已启动')
+                env=self.environment_status()
+                if not env['ready']:raise ValueError(env['message']+'；请点击“准备 SDK 环境”')
+                ros=self.ros()
+                if ros.node.count_publishers('/JOINTS_CMD'):
+                    raise ValueError('检测到已有 JOINTS_CMD 发布者，请先检查并结束已有控制器')
+                if not (self.workspace/'install/setup.bash').is_file():raise ValueError('SDK 工作区尚未编译')
+                with (self.data/'sdk-policy.log').open('a') as log:
+                    self.vendor=subprocess.Popen(['ros2','run','m20_sdk_deploy','rl_deploy'],cwd=self.workspace,
+                                                  stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+                return dict(ok=True,message='SDK 策略进程已请求启动，等待状态回报')
         if path=='/policy/status':
             try:return dict(ok=True,policy=self.ros().status(),vendor_running=self.vendor_alive())
             except ValueError as exc:return dict(ok=True,policy={},vendor_running=self.vendor_alive(),error=str(exc))
@@ -325,29 +361,41 @@ class SDKAgent:
             self.attached=False
             return dict(ok=True,message=message)
         if path=='/direct/stop':
-            self.stop()
-            if self.worker_alive():self.worker.terminate();self.worker.wait(timeout=8)
+            with self.lock:
+                self.stop()
+                if self.worker_alive():self.worker.terminate();self.worker.wait(timeout=8)
             return dict(ok=True)
         if path=='/arm':
-            if self.vendor_alive():raise ValueError('厂商策略进程仍在运行，请先停止后再开启单关节调试')
             if not req.get('mode_confirmed'):raise ValueError('请确认已进入授权 SDK 模式')
-            if not self.worker_alive():
-                if not self.calibration.is_file():raise ValueError('缺少本机关节校准文件，请在首次配置中上传')
-                # Validate before starting a child with any ROS publishers.
-                from sdk_bridge import JointController
-                JointController(json.loads(self.calibration.read_text()))
-                with (self.data/'sdk-joints.log').open('a') as log:
-                    self.worker=subprocess.Popen([sys.executable,str(Path(__file__).with_name('sdk_bridge.py')),
-                        '--hardware','--sdk-authorized','--rig-confirmed','--calibration',str(self.calibration),'--port','8094'],
-                        stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            with self.lock:
+                if self.vendor_alive() or self.attached:raise ValueError('厂商策略进程仍在运行，请先停止后再开启单关节调试')
+                self.control_generation+=1
+                generation=self.control_generation
+                starting=not self.worker_alive()
+                if starting:
+                    if not self.calibration.is_file():raise ValueError('缺少本机关节校准文件，请在首次配置中上传')
+                    # Validate before starting a child with any ROS publishers.
+                    from sdk_bridge import JointController
+                    JointController(json.loads(self.calibration.read_text()))
+                    with (self.data/'sdk-joints.log').open('a') as log:
+                        self.worker=subprocess.Popen([sys.executable,str(Path(__file__).with_name('sdk_bridge.py')),
+                            '--hardware','--sdk-authorized','--rig-confirmed','--calibration',str(self.calibration),'--port','8094'],
+                            stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+                worker=self.worker
+            if starting:
                 deadline=time.monotonic()+6
                 while time.monotonic()<deadline:
-                    if not self.worker_alive():raise ValueError('SDK 关节服务启动失败，请在页面查看服务日志')
+                    with self.lock:
+                        if generation!=self.control_generation:raise ValueError('关节控制开启已取消')
+                        if not self.worker_alive():raise ValueError('SDK 关节服务启动失败，请在页面查看服务日志')
                     try:
                         if self.worker_rpc('/status').get('healthy'):break
                     except ValueError:pass
                     time.sleep(.1)
-            return self.worker_rpc('/arm',req)
+            with self.lock:
+                if generation!=self.control_generation or worker is not self.worker or not self.worker_alive():
+                    raise ValueError('关节控制开启已取消')
+                return self.worker_rpc('/arm',req)
         if path in ['/lease','/trajectory']:
             if not self.worker_alive():raise ValueError('单关节调试进程未运行')
             return self.worker_rpc(path,req)

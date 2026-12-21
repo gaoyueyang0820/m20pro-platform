@@ -6,7 +6,7 @@ function setup(){
  class Recognition{constructor(){instances.push(this);}start(){this.started=true;}abort(){this.aborted=true;}}
  const document={visibilityState:'visible',addEventListener(name,fn){events[name]=fn;}};
  const window={SpeechRecognition:Recognition,addEventListener(name,fn){windowEvents[name]=fn;}};
- const context=vm.createContext({window,document,page:'motion',S:{mode:'live',ip:'192.0.2.10'},authPending:false,
+ const context=vm.createContext({window,document,page:'motion',S:{mode:'live',ip:'192.0.2.10'},authPending:false,deviceRequirement:()=>null,
   $:selector=>selector==='#voice-toggle'?button:status,Date:{now:()=>now},
   setTimeout(fn){const id=timers.size+1;timers.set(id,fn);return id;},clearTimeout(id){timers.delete(id);},
   api:async(url,body)=>{requests.push({url,body});}});
@@ -35,7 +35,7 @@ test('hidden page, lost focus, navigation and stop invalidate delayed recognitio
  }
 });
 test('connection changes and timeout cannot authorize an old utterance',async()=>{
- for(const change of ['ip','mode','timeout']){
+ for(const change of ['ip','mode','connection_generation','server_instance','timeout']){
   const s=setup();s.button.click();const r=s.instances[0];
   if(change==='timeout')s.advance(15001);else s.context.S[change]=change==='mode'?'demo':'192.0.2.20';
   await s.say(r,'站立');assert.equal(s.requests.length,0,change);
@@ -43,4 +43,11 @@ test('connection changes and timeout cannot authorize an old utterance',async()=
 });
 test('recognition ending or failing does not restart the microphone',()=>{
  for(const action of ['onend','onerror']){const s=setup();s.button.click();s.instances[0][action]({error:'network'});assert.ok(s.instances[0].aborted);assert.equal(s.instances.length,1);assert.equal(s.timers.size,0);}
+});
+test('late recognition is blocked by stale state or hardware emergency stop',async()=>{
+ for(const reason of ['平台状态已失效','硬急停已触发']){
+  const f=setup();f.button.click();f.context.deviceRequirement=()=>({title:reason});
+  await f.say(f.instances[0],'站立');assert.equal(f.requests.length,0);
+  assert.ok(f.status.textContent.includes(reason));
+ }
 });

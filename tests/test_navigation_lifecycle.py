@@ -102,8 +102,10 @@ class NavigationLifecycleTests(unittest.TestCase):
             self.assertEqual(a.nav['stop_reason'],'no_progress');self.assertEqual(a.nav['completed'],0)
             self.assertEqual([p['type'] for p in a.link.sent],[1003,1004])
             with self.assertRaisesRegex(ValueError,'已有任务'):a.start_route(dict(id=r['id']))
-            # Only a matching stop receipt makes a safe paused state.
+            # A matching receipt alone cannot confirm actual standstill.
             t[0]+=.1;a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']);a.tick(.01)
+            self.assertEqual(a.nav['status'],'cancelling')
+            t[0]+=.1;cases.parked(a);a.tick(.01)
             self.assertEqual(a.nav['status'],'paused')
             self.assertEqual(a.nav['recovery']['automatic_resends'],0)
 
@@ -124,6 +126,8 @@ class NavigationLifecycleTests(unittest.TestCase):
         a.stop();a.stop();self.assertEqual(a.cancel_request['seq'],seq)
         self.assertEqual([p['type'] for p in a.link.sent],[1003,1004])
         a.link.put(1004,1,dict(ErrorCode=0),seq=seq);a.tick(.01)
+        self.assertEqual(a.nav['status'],'cancelling')
+        cases.parked(a);a.tick(.01)
         self.assertEqual(a.nav['status'],'cancelled')
     def test_native_route_keeps_running_without_desktop_location_and_advances_on_arrival(self):
         self.route();a=self.app
@@ -173,6 +177,7 @@ class NavigationLifecycleTests(unittest.TestCase):
                 a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq'])
                 a.tick(.01);self.assertFalse(entered.is_set())
                 self.ready(x=4);a.link.put(1007,1,dict(Value=value,Status=0,ErrorCode=0))
+                cases.station_stamps(a)
                 a.tick(.01);self.assertTrue(entered.wait(1))
                 self.assertEqual(len([p for p in a.link.sent if p['type']==1003]),1)
             finally:
@@ -205,7 +210,7 @@ class NavigationLifecycleTests(unittest.TestCase):
     def test_restarted_platform_does_not_reuse_value_or_accept_old_success(self):
         r=self.route();a=self.app;a.start_route(dict(id=r['id']));old=a.nav['value']
         b=web.Platform(Store(a.store.path));b.demo=False;b.link=cases.FakeLink();b.basic=dict(HES=0,MotionState=17,ControlUsageMode=1)
-        b.proxy=lambda *args,**kwargs:dict(active='test',phase='idle',in_progress=False)
+        b.proxy=cases.synthetic_nos
         b.hub.remote_maps=lambda path,req=None,timeout=120,context=None:b.proxy('nos',path,req,timeout=timeout)
         self.ready(b);b.start_route(dict(id=r['id']))
         self.assertGreater(b.nav['value'],old)
@@ -235,6 +240,8 @@ class NavigationLifecycleTests(unittest.TestCase):
         a.stop();self.assertIsNotNone(a.cancel_request)
         self.assertEqual(a.link.sent[-1]['type'],1004)
         a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']);a.tick(.01)
+        self.assertEqual(a.nav['status'],'cancelling')
+        cases.parked(a);a.tick(.01)
         self.assertEqual(a.nav['status'],'cancelled')
         self.assertFalse(any(p.get('type')==1003 for p in a.link.sent))
     def test_monotonic_feedback_confirms_completion_and_cancel_after_wall_rollback(self):
@@ -284,8 +291,11 @@ class NavigationLifecycleTests(unittest.TestCase):
         self.assertEqual(a.link.sent,[])
         a.stop();self.assertEqual(a.nav['status'],'cancelling');self.assertEqual(a.link.sent[-1]['type'],1004)
         a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']);a.tick(.01)
+        self.assertEqual(a.nav['status'],'cancelling')
+        cases.parked(a);a.tick(.01)
         self.assertEqual(a.nav['status'],'cancelled')
-        # Accepted cancellation does not let a still-running status get ignored.
+        # A new activity report after a verified stop must be reconciled too.
+        a.link.put(1007,1,dict(Value=101,Status=3,ErrorCode=0))
         a.start_route(dict(id=r['id']));self.assertEqual(a.nav['phase'],'preparing')
         self.assertFalse(any(p.get('type')==1003 for p in a.link.sent))
         a.link.put(1007,1,dict(Value=101,Status=0,ErrorCode=0));self.ready();a.tick(.01)
@@ -294,7 +304,8 @@ class NavigationLifecycleTests(unittest.TestCase):
         r=self.route(mode=0,gait=0x1001);a=self.app;entered=threading.Event();release=threading.Event();errors=[]
         def proxy(role,path,*args,**kwargs):
             if path=='/maps/build/status':return dict(phase='saved',in_progress=False)
-            if path=='/status':entered.set();release.wait(2);return dict(active='test')
+            if path=='/maps/list':entered.set();release.wait(2);return cases.synthetic_nos(role,path)
+            if path=='/maps/grid':return cases.synthetic_nos(role,path)
             raise AssertionError(path)
         a.proxy=proxy
         def start():
@@ -318,11 +329,13 @@ class NavigationLifecycleTests(unittest.TestCase):
         r=self.route();a=self.app;a.start_route(dict(id=r['id']))
         a.stop();a.nav['after_cancel']='paused'
         a.link.put(1004,1,dict(ErrorCode=0),seq=a.cancel_request['seq']);a.tick(.01)
+        cases.parked(a);a.tick(.01)
         original_goals=len([p for p in a.link.sent if p.get('type')==1003])
         entered=threading.Event();release=threading.Event();errors=[]
         def proxy(role,path,*args,**kwargs):
             if path=='/maps/build/status':return dict(phase='saved',in_progress=False)
-            if path=='/status':entered.set();release.wait(2);return dict(active='test')
+            if path=='/maps/list':entered.set();release.wait(2);return cases.synthetic_nos(role,path)
+            if path=='/maps/grid':return cases.synthetic_nos(role,path)
             raise AssertionError(path)
         a.proxy=proxy
         def resume():
