@@ -90,7 +90,14 @@ class WaypointEvidenceTests(unittest.TestCase):
 
 
 class GOSWaypointTests(unittest.TestCase):
-    setUp=fixtures.GOSPatrolTests.setUp
+    def setUp(self):
+        # The mission file is a real temporary file. Isolate the Windows ACL
+        # command only, keeping the atomic write and read-back under test.
+        acl=patch('m20.platform_host.private_file',autospec=True)
+        acl.start()
+        self.addCleanup(acl.stop)
+        fixtures.GOSPatrolTests.setUp(self)
+
     wait_for=fixtures.GOSPatrolTests.wait_for
 
     def test_post_braking_position_drift_pauses_before_a_single_sample(self):

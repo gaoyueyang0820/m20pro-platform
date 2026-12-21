@@ -1,6 +1,7 @@
 """Camera fan-out tests use a synthetic decoder and never open RTSP."""
 import sys
 from pathlib import Path
+import threading
 import time
 import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -76,17 +77,32 @@ class LatestFrameTests(unittest.TestCase):
         self.assertTrue(predicate())
 
     def test_slow_jpeg_encoding_skips_to_latest_capture_instead_of_blocking_reader(self):
+        encoding=threading.Event()
+        release=threading.Event()
         class Slow(Decoder):
             def imencode(self,*args):
-                time.sleep(.12)
+                encoding.set()
+                if not release.wait(5):
+                    raise TimeoutError('test did not release the encoder')
                 return super().imencode(*args)
         pool=Cameras(Slow(),lambda:'127.0.0.1');f=pool.get('front')
         try:
-            f.subscribe();self.wait_for(lambda:f.sequence>=12)
-            self.assertGreater(f.raw_sequence,f.sequence+2)
+            f.subscribe()
+            self.assertTrue(encoding.wait(3))
+            # Observe the gap while encoding is blocked, not at a scheduler-
+            # dependent instant after the encoder has already caught up.
+            with f.condition:
+                target=max(12,f.raw_sequence+6)
+                self.assertTrue(f.condition.wait_for(lambda:f.raw_sequence>=target,timeout=3))
+                self.assertGreater(f.raw_sequence,f.sequence+2)
+                latest=f.raw_sequence
+            release.set()
+            self.wait_for(lambda:f.sequence>=latest)
             self.assertGreater(f.status()['skipped'],4)
             self.assertLess(f.read_packet(timeout=.1)[2],.3)
-        finally:pool.close()
+        finally:
+            release.set()
+            pool.close()
 
     def test_encoder_completion_does_not_make_old_input_fresh(self):
         class Slow(Decoder):

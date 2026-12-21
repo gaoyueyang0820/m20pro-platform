@@ -83,10 +83,14 @@ class FusionRetryTests(unittest.TestCase):
                 self.assertEqual((old,saved),(base,session))
                 output.mkdir()
                 return dict(report={},revision=2)
-            with patch('bridge.mapping_job.subprocess.run',side_effect=AssertionError('retry must not run drmap')),patch('m20.map_fusion.fuse_maps',side_effect=fuse):
+            # This synthetic capture is finished. Do not inspect a Linux
+            # runner's real SLAM processes when checking session ownership.
+            with patch('bridge.mapping_job.slam_processes',return_value={}), \
+                    patch('bridge.mapping_job.subprocess.run',side_effect=AssertionError('retry must not run drmap')), \
+                    patch('m20.map_fusion.fuse_maps',side_effect=fuse):
                 worker('stop_mapping',logs,context=prepared,expected_start_request_id=capture['request_id'])
             result=json.loads((logs/'stop_mapping.json').read_text())
-            self.assertEqual(result['fusion_status'],'candidate_created')
+            self.assertEqual(result.get('fusion_status'),'candidate_created',result)
             self.assertTrue((maps/result['result_maps'][0]).is_dir())
             self.assertEqual((maps/'active').resolve(),base.resolve())
             self.assertEqual((session/'full_cloud.pcd').read_bytes(),b'original scan')
